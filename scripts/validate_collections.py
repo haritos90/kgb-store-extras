@@ -129,7 +129,7 @@ class ValidationError(ValueError):
 def _read_tsv_text(text: str, label: str) -> tuple[list[str], list[dict[str, str]]]:
     if not text:
         raise ValueError(f"empty TSV file: {label}")
-    lines = text.splitlines()
+    lines = common.split_lf_lines(text, context=label)
     header = lines[0].split("\t")
     rows = []
     for lineno, line in enumerate(lines[1:], start=2):
@@ -202,6 +202,10 @@ def _load_master_denylist(audit_dir: Path, errors: list[str]) -> tuple[dict[str,
         if not fkey or not cid or not src or not plat:
             errors.append(f"Layer 4: {denylist_path.name}:{idx}: empty required field")
             continue
+        try:
+            common.validate_https_url(src, context=f"{denylist_path.name}:{idx} source_url")
+        except ValueError as err:
+            errors.append(f"Layer 4: {err}")
         if not TIMESTAMP_RE.match(fts):
             errors.append(f"Layer 4: {denylist_path.name}:{idx}: invalid fakeout_ts {fts!r}")
         by_collection.setdefault(cid, set()).add(fkey)
@@ -256,6 +260,10 @@ def validate_all(
     by_collection_deny, by_source_deny = _load_master_denylist(audit_dir, errors)
 
     # Layer 1: validate registry rows and reject stray unregistered TSVs in collections/.
+    if len(cat_rows) > common.MAX_COLLECTIONS:
+        errors.append(
+            f"Layer 1: catalog.tsv has {len(cat_rows)} collections, exceeding limit {common.MAX_COLLECTIONS}"
+        )
     registered_ids: set[str] = set()
     valid_meta: list[dict[str, str]] = []
     for idx, meta in enumerate(cat_rows, start=2):
@@ -278,20 +286,39 @@ def validate_all(
             errors.append(f"Layer 1: catalog.tsv:{idx}: unsupported platform {platform!r}")
         if category not in ALLOWED_CATEGORIES:
             errors.append(f"Layer 1: catalog.tsv:{idx}: unsupported category {category!r}")
-        if not title or len(title) > MAX_TITLE_LEN:
-            errors.append(f"Layer 1: catalog.tsv:{idx}: title length must be 1..{MAX_TITLE_LEN}")
-        if not creator or len(creator) > MAX_CREATOR_LEN:
-            errors.append(f"Layer 1: catalog.tsv:{idx}: creator length must be 1..{MAX_CREATOR_LEN}")
-        if not source_url.startswith("https://"):
-            errors.append(f"Layer 1: catalog.tsv:{idx}: source_url must start with https://")
+        try:
+            common.validate_collection_text(
+                title,
+                required=True,
+                max_chars=MAX_TITLE_LEN,
+                context=f"catalog.tsv:{idx} title",
+            )
+        except ValueError as err:
+            errors.append(f"Layer 1: {err}")
+        try:
+            common.validate_collection_text(
+                creator,
+                required=True,
+                max_chars=MAX_CREATOR_LEN,
+                context=f"catalog.tsv:{idx} creator",
+            )
+        except ValueError as err:
+            errors.append(f"Layer 1: {err}")
+        try:
+            common.validate_https_url(source_url, context=f"catalog.tsv:{idx} source_url")
+        except ValueError as err:
+            errors.append(f"Layer 1: {err}")
         if status != "verified":
             errors.append(f"Layer 1: catalog.tsv:{idx}: collection {cid!r} has status {status!r}, expected 'verified'")
         try:
-            expected_count = int(expected_raw)
-            if expected_count < 1:
-                raise ValueError
-        except ValueError:
-            errors.append(f"Layer 1: catalog.tsv:{idx}: expected_count must be positive integer, got {expected_raw!r}")
+            common.parse_canon_uint(
+                expected_raw,
+                min_val=1,
+                max_val=common.MAX_ENTRIES_PER_COLLECTION,
+                context=f"catalog.tsv:{idx} expected_count",
+            )
+        except ValueError as err:
+            errors.append(f"Layer 1: {err}")
         valid_meta.append(meta)
 
     for path in sorted(collections_dir.glob("*.tsv")):
@@ -302,13 +329,19 @@ def validate_all(
 
     catalog_cache: dict[str, set[str] | None] = {}
     validated: list[tuple[dict[str, str], list[dict[str, str]]]] = []
+    total_entries = 0
 
     for meta in sorted(valid_meta, key=lambda item: item["id"]):
         cid = meta["id"]
         platform = meta["platform"]
         source_url = meta["source_url"]
         try:
-            expected_count = int(meta["expected_count"])
+            expected_count = common.parse_canon_uint(
+                meta["expected_count"],
+                min_val=1,
+                max_val=common.MAX_ENTRIES_PER_COLLECTION,
+                context=f"catalog.tsv {cid} expected_count",
+            )
         except ValueError:
             continue
 
@@ -335,29 +368,61 @@ def validate_all(
             errors.append(f"Layer 2: {aud_path.name}: header mismatch: expected {AUDIT_HEADER}")
             continue
 
-        # Layer 1 note check & Layer 2 strict slot cardinality + uniqueness.
+        # Layer 1 note check & Layer 2 strict slot cardinality, HM ordering, and uniqueness.
+        if len(col_rows) > common.MAX_ENTRIES_PER_COLLECTION:
+            errors.append(
+                f"Layer 2: {col_path.name}: {len(col_rows)} entries exceed limit {common.MAX_ENTRIES_PER_COLLECTION}"
+            )
+        total_entries += len(col_rows)
+        if total_entries > common.MAX_TOTAL_ENTRIES:
+            errors.append(
+                f"Layer 2: total collection entries {total_entries} exceed limit {common.MAX_TOTAL_ENTRIES}"
+            )
+
         ranked_slots: list[int] = []
         seen_keys: set[str] = set()
         col_pairs: list[tuple[str, str]] = []
+        seen_hm = False
         for idx, row in enumerate(col_rows, start=2):
             rank = row["slot_rank"]
             key = row["title_id_or_key"]
             note = row["note"]
-            if len(note) > MAX_NOTE_LEN:
-                errors.append(f"Layer 1: {col_path.name}:{idx}: note exceeds {MAX_NOTE_LEN} chars")
-            if not key:
-                errors.append(f"Layer 2: {col_path.name}:{idx}: empty title_id_or_key")
-            elif key in seen_keys:
+            try:
+                common.validate_collection_text(
+                    note,
+                    required=False,
+                    max_chars=MAX_NOTE_LEN,
+                    context=f"{col_path.name}:{idx} note",
+                )
+            except ValueError as err:
+                errors.append(f"Layer 1: {err}")
+            try:
+                common.validate_ascii_graphic_key(
+                    key,
+                    max_len=common.MAX_KEY_LEN,
+                    forbid_angle=True,
+                    context=f"{col_path.name}:{idx}",
+                )
+            except ValueError as err:
+                errors.append(f"Layer 2: {err}")
+            if key in seen_keys:
                 errors.append(f"Layer 2: {col_path.name}:{idx}: duplicate title_id_or_key {key!r}")
             seen_keys.add(key)
 
             if rank == "HM":
-                pass
+                seen_hm = True
             else:
+                if seen_hm:
+                    errors.append(
+                        f"Layer 2: {col_path.name}:{idx}: HM entries must appear after ranked entries (saw {rank!r})"
+                    )
                 try:
-                    num = int(rank)
-                    if num < 1 or str(num) != rank:
-                        raise ValueError
+                    num = common.parse_canon_uint(
+                        rank,
+                        min_val=1,
+                        max_val=common.MAX_ENTRIES_PER_COLLECTION,
+                        context=f"{col_path.name}:{idx} slot_rank",
+                    )
                     ranked_slots.append(num)
                 except ValueError:
                     errors.append(f"Layer 2: {col_path.name}:{idx}: invalid slot_rank {rank!r}")

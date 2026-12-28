@@ -274,6 +274,115 @@ class TestBuildShards(unittest.TestCase):
         with self.assertRaises(ValueError):
             builder.pack_shard_payload("3ds", oversized, max_raw_bytes=common.MAX_SHARD_RAW_BYTES)
 
+    def test_rejects_disallowed_control_bidi_invisible_and_line_sep_chars(self):
+        common = load_module("scripts.common", ROOT / "scripts" / "common.py")
+        builder = load_module("scripts.build_shards", BUILD_SHARDS)
+
+        # Normal printable UTF-8 (accented Latin, CJK, Cyrillic, plus \n and \t) passes.
+        utf8_desc = "Pokémon — Café résumé\n日本語テスト\t한글 中文 Привет"
+        raw, packed, keys, texts = builder.pack_shard_payload(
+            "3ds",
+            [("00040000FFF00100", "3dsdb", "en", utf8_desc, "base", 2, "")],
+        )
+        self.assertEqual((keys, texts), (1, 1))
+        self.assertEqual(common.verify_zlib_stream(packed), raw)
+
+        disallowed_samples = [
+            ("NUL", "\x00"),
+            ("BEL", "\x07"),
+            ("ESC", "\x1b"),
+            ("CR", "\r"),
+            ("DEL", "\x7f"),
+            ("C1_80", "\u0080"),
+            ("C1_NEL", "\u0085"),
+            ("C1_CSI", "\u009b"),
+            ("C1_9F", "\u009f"),
+            ("SOFT_HYPHEN", "\u00ad"),
+            ("ALM", "\u061c"),
+            ("ZWSP", "\u200b"),
+            ("ZWNJ", "\u200c"),
+            ("ZWJ", "\u200d"),
+            ("LRM", "\u200e"),
+            ("RLM", "\u200f"),
+            ("LSEP", "\u2028"),
+            ("PSEP", "\u2029"),
+            ("LRE", "\u202a"),
+            ("RLO", "\u202e"),
+            ("LRI", "\u2066"),
+            ("PDI", "\u2069"),
+            ("BOM", "\ufeff"),
+        ]
+        for label, bad_ch in disallowed_samples:
+            with self.subTest(desc_char=label), self.assertRaises(ValueError):
+                builder.pack_shard_payload(
+                    "3ds",
+                    [("00040000FFF00100", "3dsdb", "en", f"Safe{bad_ch}text", "", 0, "")],
+                )
+            with self.subTest(unescape_char=label), self.assertRaises(ValueError):
+                common.unescape_tsv_text(f"Safe{bad_ch}text")
+
+        # Disallowed characters or whitespace in keys, duplicate keys, bad escapes.
+        for bad_key in ("", "BAD KEY", "BAD\tKEY", "BAD\u202eKEY", "BAD\u009bKEY", "BAD\u2028KEY", "café"):
+            with self.subTest(bad_key=bad_key), self.assertRaises(ValueError):
+                builder.pack_shard_payload(
+                    "3ds",
+                    [(bad_key, "3dsdb", "en", "Clean description text", "", 0, "")],
+                )
+
+        with self.assertRaises(ValueError):
+            builder.pack_shard_payload(
+                "3ds",
+                [
+                    ("00040000FFF00100", "3dsdb", "en", "First", "", 0, ""),
+                    ("00040000FFF00100", "3dsdb", "en", "Second", "", 0, ""),
+                ],
+            )
+
+        for bad_escape in ("trailing\\", "bad\\xescape", "bad\\rescape"):
+            with self.subTest(bad_escape=bad_escape), self.assertRaises(ValueError):
+                common.unescape_tsv_text(bad_escape)
+
+    def test_zlib_framing_and_manifest_size_verification(self):
+        common = load_module("scripts.common", ROOT / "scripts" / "common.py")
+        builder = load_module("scripts.build_shards", BUILD_SHARDS)
+
+        raw, packed, _, _ = builder.pack_shard_payload(
+            "3ds",
+            [("00040000FFF00100", "3dsdb", "en", "Valid description.", "base", 1, "")],
+        )
+        self.assertEqual(common.verify_zlib_stream(packed), raw)
+
+        # FDICT bit set (0x78 0xBB has valid FCHECK: (0x78*256 + 0xBB) % 31 == 0, FDICT=1).
+        fdict_stream = bytes([0x78, 0xBB, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01])
+        with self.assertRaises(ValueError):
+            common.verify_zlib_stream(fdict_stream)
+
+        # Trailing garbage bytes after valid zlib trailer.
+        with self.assertRaises(ValueError):
+            common.verify_zlib_stream(packed + b"\x00")
+
+        # Corrupt Adler-32 checksum.
+        bad_adler = bytearray(packed)
+        bad_adler[-1] ^= 0x01
+        with self.assertRaises(ValueError):
+            common.verify_zlib_stream(bytes(bad_adler))
+
+        # Truncated zlib stream.
+        with self.assertRaises(ValueError):
+            common.verify_zlib_stream(packed[:-1])
+
+        # Manifest size bound and disallowed character check.
+        oversized_manifest = b"shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256\n" + (b"x" * common.MAX_MANIFEST_BYTES)
+        with self.assertRaises(ValueError):
+            common.validate_manifest_bytes(oversized_manifest)
+
+        bad_manifest = (
+            "shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256\n"
+            + "00\t10\t10\t0\t0\t" + ("a" * 63) + "\u202e\n"
+        ).encode("utf-8")
+        with self.assertRaises(ValueError):
+            common.validate_manifest_bytes(bad_manifest)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

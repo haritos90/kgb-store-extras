@@ -3,11 +3,13 @@
 
 import gzip
 import hashlib
+import importlib.util
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +18,16 @@ BUILD_SHARDS = ROOT / "scripts" / "build_shards.py"
 BUILD_COLLECTIONS = ROOT / "scripts" / "build_collections.py"
 BUILD_INDEX = ROOT / "scripts" / "build_index.py"
 SAMPLE_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+def load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 class TestBuildIndex(unittest.TestCase):
@@ -201,6 +213,175 @@ class TestBuildIndex(unittest.TestCase):
             res2 = self._run_index(data_dir, Path(tmp) / "store.index.tsv")
             self.assertNotEqual(res2.returncode, 0)
             self.assertIn("ranks", res2.stderr.lower())
+
+    def test_rejects_non_positive_signed_at_and_bad_dsdb_url_template(self):
+        idx_mod = load_module("scripts.build_index", BUILD_INDEX)
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            self._build_fixture_data_dir(data_dir)
+
+            for bad_epoch in ("0", "-1"):
+                res = self._run_index(data_dir, Path(tmp) / "store.index.tsv", epoch=bad_epoch)
+                self.assertNotEqual(res.returncode, 0, msg=f"accepted signed_at={bad_epoch}")
+                self.assertIn("signed_at", res.stderr.lower())
+
+            for bad_tpl in (
+                "",
+                "http://raw.githubusercontent.com/ghost-land/3dsdb/{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg",
+                "https://127.0.0.1/ghost-land/3dsdb/{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg",
+                "https://example.org/{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg",
+                "https://raw.githubusercontent.com/ghost-land/3dsdb/{commit}/../db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg",
+                "https://raw.githubusercontent.com/ghost-land/3dsdb/{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg\u202e",
+            ):
+                with self.subTest(template=bad_tpl), self.assertRaises(ValueError):
+                    idx_mod.build_index_text(data_dir, SAMPLE_COMMIT, 1700000000, dsdb_url_template=bad_tpl)
+
+    def test_rejects_duplicate_extra_keys_and_unsorted_sections(self):
+        idx_mod = load_module("scripts.build_index", BUILD_INDEX)
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            self._build_fixture_data_dir(data_dir)
+            valid_text = idx_mod.build_index_text(data_dir, SAMPLE_COMMIT, 1700000000)
+            idx_mod.validate_store_index_text(valid_text)
+
+            # Duplicate extra keys in desc, shots, collections, ranks.
+            dup_desc = valid_text.replace("shards=256;", "shards=256;shards=256;", 1)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(dup_desc)
+
+            dup_shots = valid_text.replace("path=shots/3ds.shots.tsv.gz", "path=shots/3ds.shots.tsv.gz;path=shots/3ds.shots.tsv.gz", 1)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(dup_shots)
+
+            dup_col = valid_text.replace("path=collections.tsv.gz", "path=collections.tsv.gz;path=collections.tsv.gz", 1)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(dup_col)
+
+            dup_ranks = valid_text.replace("path=ranks/3ds.ranks.tsv.gz", "path=ranks/3ds.ranks.tsv.gz;path=ranks/3ds.ranks.tsv.gz", 1)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(dup_ranks)
+
+            # Control / bidi characters in meta row rejected.
+            bidi_meta = valid_text.replace("meta\tsigned_at\t1700000000\t0\t0\t0\t", "meta\tsigned_at\t1700000000\t0\t0\t0\t\u202e", 1)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(bidi_meta)
+
+            # Out-of-order sections (ranks before desc) rejected.
+            lines = valid_text.splitlines()
+            i_desc = next(i for i, ln in enumerate(lines) if ln.startswith("desc\t"))
+            i_ranks = next(i for i, ln in enumerate(lines) if ln.startswith("ranks\t"))
+            bad_sec = list(lines)
+            bad_sec[i_desc], bad_sec[i_ranks] = bad_sec[i_ranks], bad_sec[i_desc]
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text("\n".join(bad_sec) + "\n")
+
+            # signed_at == 0 in raw index text.
+            zero_ts = valid_text.replace("meta\tsigned_at\t1700000000", "meta\tsigned_at\t0", 1)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(zero_ts)
+
+            # Unsorted desc platform rows (swap 3ds and dsi).
+            lines = valid_text.splitlines()
+            i3 = next(i for i, ln in enumerate(lines) if ln.startswith("desc\t3ds\t"))
+            id_ = next(i for i, ln in enumerate(lines) if ln.startswith("desc\tdsi\t"))
+            swapped = list(lines)
+            swapped[i3], swapped[id_] = swapped[id_], swapped[i3]
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text("\n".join(swapped) + "\n")
+
+            # Platform slug sorting with hyphenated platform names ('gb' must precede 'gb-plus').
+            ranks_dir = data_dir / "ranks"
+            sample_ranks = gzip.compress(
+                b"game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\n"
+                b"ABCD\t1\t90\t10\t5\t25\t120\t0x1\n",
+                compresslevel=9,
+                mtime=0,
+            )
+            (ranks_dir / "gb.ranks.tsv.gz").write_bytes(sample_ranks)
+            (ranks_dir / "gb-plus.ranks.tsv.gz").write_bytes(sample_ranks)
+            text_with_hyphen = idx_mod.build_index_text(data_dir, SAMPLE_COMMIT, 1700000000)
+            ranks_keys = [ln.split("\t")[1] for ln in text_with_hyphen.splitlines()[1:] if ln.startswith("ranks\t")]
+            self.assertEqual(ranks_keys, ["3ds", "gb", "gb-plus"])
+
+    def test_validates_ranks_sidecar_and_shard_integrity_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "data"
+            self._build_fixture_data_dir(data_dir)
+            ranks_path = data_dir / "ranks" / "3ds.ranks.tsv.gz"
+
+            # Valid RetroGamesInfo ranks sidecar with canonical decimals passes.
+            retro_valid = (
+                b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\n"
+                b"AAA\t42\t1000\t20\t200\t2.05\t500\n"
+                b"BBB\t43\t\t0\t0\t0.00\t\n"
+            )
+            ranks_path.write_bytes(gzip.compress(retro_valid, compresslevel=9, mtime=0))
+            res_ok = self._run_index(data_dir, Path(tmp) / "ok.index.tsv")
+            self.assertEqual(res_ok.returncode, 0, msg=res_ok.stderr)
+
+            bad_ranks_payloads = [
+                # Unsorted keys
+                b"game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\nBBB\t1\t90\t0\t0\t0\t0\t0\nAAA\t2\t80\t0\t0\t0\t0\t0\n",
+                # Duplicate keys
+                b"game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\nAAA\t1\t90\t0\t0\t0\t0\t0\nAAA\t2\t80\t0\t0\t0\t0\t0\n",
+                # pop_rank == 0
+                b"game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\nAAA\t0\t90\t0\t0\t0\t0\t0\n",
+                # Non-canonical leading zero
+                b"game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\nAAA\t01\t90\t0\t0\t0\t0\t0\n",
+                # Bad hex badges_mask
+                b"game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\nAAA\t1\t90\t0\t0\t0\t0\t0xGG\n",
+                # RetroGamesInfo ra_game_id == 0
+                b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\nAAA\t0\t10\t1\t10\t1.00\t5\n",
+                # RetroGamesInfo malformed decimals and u32 scaling overflow
+                b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\nAAA\t1\t10\t1\t10\t2.\t5\n",
+                b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\nAAA\t1\t10\t1\t10\t.5\t5\n",
+                b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\nAAA\t1\t10\t1\t10\t01.00\t5\n",
+                b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\nAAA\t1\t10\t1\t10\t42949673.00\t5\n",
+                # Disallowed bidi char in key
+                "game_key\tpop_rank\tcritic_score\tra_players\tra_achievements\tra_points\tra_ratio_x100\tbadges_mask\nAAA\u202e\t1\t90\t0\t0\t0\t0\t0\n".encode("utf-8"),
+            ]
+            for idx_num, payload in enumerate(bad_ranks_payloads):
+                ranks_path.write_bytes(gzip.compress(payload, compresslevel=9, mtime=0))
+                res = self._run_index(data_dir, Path(tmp) / f"bad_{idx_num}.index.tsv")
+                self.assertNotEqual(res.returncode, 0, msg=f"accepted malformed ranks case #{idx_num}")
+
+            # Restore valid ranks, then tamper shard 00.z with bidi text + updated manifest pin.
+            ranks_path.write_bytes(gzip.compress(retro_valid, compresslevel=9, mtime=0))
+            pdir = data_dir / "desc" / "3ds"
+            bad_shard_raw = (
+                "kgb-desc\t1\t3ds\n"
+                "I\t00040000FFF00100\t0\t\t\t\n"
+                "T\t0\t3dsdb\ten\tBad\u202etext\n"
+            ).encode("utf-8")
+            bad_shard_z = zlib.compress(bad_shard_raw, 9)
+            (pdir / "00.z").write_bytes(bad_shard_z)
+            mpath = pdir / "manifest.tsv"
+            mlines = mpath.read_text(encoding="utf-8").splitlines()
+            mlines[1] = f"00\t{len(bad_shard_raw)}\t{len(bad_shard_z)}\t1\t1\t{hashlib.sha256(bad_shard_z).hexdigest()}"
+            mpath.write_text("\n".join(mlines) + "\n", encoding="utf-8")
+            res_bidi = self._run_index(data_dir, Path(tmp) / "bad_shard.index.tsv")
+            self.assertNotEqual(res_bidi.returncode, 0, msg="accepted shard containing bidi char")
+
+            # Tamper shard 00.z with trailing garbage byte + updated manifest pin.
+            good_raw = b"kgb-desc\t1\t3ds\n"
+            trailing_z = zlib.compress(good_raw, 9) + b"\x00"
+            (pdir / "00.z").write_bytes(trailing_z)
+            mlines[1] = f"00\t{len(good_raw)}\t{len(trailing_z)}\t0\t0\t{hashlib.sha256(trailing_z).hexdigest()}"
+            mpath.write_text("\n".join(mlines) + "\n", encoding="utf-8")
+            res_trail = self._run_index(data_dir, Path(tmp) / "trailing_shard.index.tsv")
+            self.assertNotEqual(res_trail.returncode, 0, msg="accepted shard with trailing bytes")
+
+            # Restore valid shard 00.z and test gzip member-limit (17 members) rejection on ranks.
+            valid_z = zlib.compress(good_raw, 9)
+            (pdir / "00.z").write_bytes(valid_z)
+            mlines[1] = f"00\t{len(good_raw)}\t{len(valid_z)}\t0\t0\t{hashlib.sha256(valid_z).hexdigest()}"
+            mpath.write_text("\n".join(mlines) + "\n", encoding="utf-8")
+            empty_gz_member = gzip.compress(b"", compresslevel=9, mtime=0)
+            ranks_path.write_bytes(
+                gzip.compress(retro_valid, compresslevel=9, mtime=0) + (empty_gz_member * 16)
+            )
+            res_gz_dos = self._run_index(data_dir, Path(tmp) / "gz_members.index.tsv")
+            self.assertNotEqual(res_gz_dos.returncode, 0, msg="accepted 17-member gzip ranks archive")
 
 
 if __name__ == "__main__":

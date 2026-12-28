@@ -26,12 +26,116 @@ common = _load_sibling("common")
 validator = _load_sibling("validate_collections")
 
 
+def _validate_collection_for_pack(
+    meta: dict[str, str],
+    entries: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    cid = meta["id"]
+    common.validate_slug_ascii(cid, common.MAX_ID_LEN, context="collection id")
+    common.validate_slug_ascii(meta["platform"], common.MAX_PLATFORM_LEN, context=f"{cid} platform")
+    common.validate_slug_ascii(meta["category"], common.MAX_CATEGORY_LEN, context=f"{cid} category")
+    common.validate_collection_text(
+        meta["title"],
+        required=True,
+        max_chars=common.MAX_TITLE_LEN,
+        context=f"{cid} title",
+    )
+    common.validate_collection_text(
+        meta["creator"],
+        required=True,
+        max_chars=common.MAX_CREATOR_LEN,
+        context=f"{cid} creator",
+    )
+    common.validate_https_url(meta["source_url"], context=f"{cid} source_url")
+    expected_count = common.parse_canon_uint(
+        meta["expected_count"],
+        min_val=1,
+        max_val=common.MAX_ENTRIES_PER_COLLECTION,
+        context=f"{cid} expected_count",
+    )
+    if not entries:
+        raise ValueError(f"{cid}: collection must contain at least one entry")
+    if len(entries) > common.MAX_ENTRIES_PER_COLLECTION:
+        raise ValueError(
+            f"{cid}: {len(entries)} entries exceed limit {common.MAX_ENTRIES_PER_COLLECTION}"
+        )
+
+    seen_keys: set[str] = set()
+    ranked_slots: list[int] = []
+    seen_hm = False
+    for row in entries:
+        rank = row["slot_rank"]
+        key = row["title_id_or_key"]
+        note = row["note"]
+        common.validate_ascii_graphic_key(
+            key,
+            max_len=common.MAX_KEY_LEN,
+            forbid_angle=True,
+            context=f"{cid} entry key",
+        )
+        if key in seen_keys:
+            raise ValueError(f"{cid}: duplicate entry key {key!r}")
+        seen_keys.add(key)
+        common.validate_collection_text(
+            note,
+            required=False,
+            max_chars=common.MAX_NOTE_LEN,
+            context=f"{cid} {key} note",
+        )
+        if rank == "HM":
+            seen_hm = True
+        else:
+            if seen_hm:
+                raise ValueError(f"{cid}: HM entries must appear after ranked entries")
+            num = common.parse_canon_uint(
+                rank,
+                min_val=1,
+                max_val=common.MAX_ENTRIES_PER_COLLECTION,
+                context=f"{cid} slot_rank",
+            )
+            ranked_slots.append(num)
+
+    if sorted(ranked_slots) != list(range(1, expected_count + 1)):
+        raise ValueError(
+            f"{cid}: ranked slots {sorted(ranked_slots)} do not match exact 1..{expected_count}"
+        )
+
+    def sort_key(row: dict[str, str]) -> tuple[int, int, str]:
+        rank = row["slot_rank"]
+        if rank == "HM":
+            return (1, 0, row["title_id_or_key"])
+        return (0, int(rank), row["title_id_or_key"])
+
+    return sorted(entries, key=sort_key)
+
+
 def build_collections_bytes(validated: list[tuple[dict[str, str], list[dict[str, str]]]]) -> tuple[bytes, bytes]:
-    """Serialize validated collections to `(raw_tsv_bytes, deterministic_gz_bytes)`."""
+    """Validate and serialize collections to `(raw_tsv_bytes, deterministic_gz_bytes)`."""
+    if len(validated) > common.MAX_COLLECTIONS:
+        raise ValueError(
+            f"collections count {len(validated)} exceeds limit {common.MAX_COLLECTIONS}"
+        )
+
+    seen_ids: set[str] = set()
+    normalized: list[tuple[dict[str, str], list[dict[str, str]]]] = []
+    total_entries = 0
+    for meta, entries in validated:
+        cid = meta["id"]
+        if cid in seen_ids:
+            raise ValueError(f"duplicate collection id {cid!r}")
+        seen_ids.add(cid)
+        sorted_entries = _validate_collection_for_pack(meta, entries)
+        total_entries += len(sorted_entries)
+        if total_entries > common.MAX_TOTAL_ENTRIES:
+            raise ValueError(
+                f"total collection entries {total_entries} exceed limit {common.MAX_TOTAL_ENTRIES}"
+            )
+        normalized.append((meta, sorted_entries))
+
     lines = [f"kgb-collections\t{common.SCHEMA_VERSION}"]
     member_lines: list[str] = []
 
-    for meta, entries in validated:
+    for meta, entries in sorted(normalized, key=lambda pair: pair[0]["id"]):
         lines.append(
             "\t".join(
                 [
@@ -61,7 +165,23 @@ def build_collections_bytes(validated: list[tuple[dict[str, str], list[dict[str,
 
     lines.extend(member_lines)
     raw = ("\n".join(lines) + "\n").encode("utf-8")
+    if len(raw) > common.MAX_COLLECTIONS_RAW_BYTES:
+        raise ValueError(
+            f"collections raw size {len(raw)} exceeds limit {common.MAX_COLLECTIONS_RAW_BYTES}"
+        )
     packed = common.compress_gzip(raw)
+    if len(packed) > common.MAX_COLLECTIONS_PACKED_BYTES:
+        raise ValueError(
+            f"collections packed size {len(packed)} exceeds limit {common.MAX_COLLECTIONS_PACKED_BYTES}"
+        )
+    inflated = common.verify_gzip_stream(
+        packed,
+        max_packed=common.MAX_COLLECTIONS_PACKED_BYTES,
+        max_raw=common.MAX_COLLECTIONS_RAW_BYTES,
+        context="collections.tsv.gz",
+    )
+    if inflated != raw:
+        raise ValueError("collections.tsv.gz gzip round-trip mismatch")
     return raw, packed
 
 
@@ -99,4 +219,7 @@ if __name__ == "__main__":
     except validator.ValidationError as err:
         for line in err.errors:
             print(f"error: {line}", file=sys.stderr)
+        raise SystemExit(1) from None
+    except ValueError as err:
+        print(f"error: {err}", file=sys.stderr)
         raise SystemExit(1) from None

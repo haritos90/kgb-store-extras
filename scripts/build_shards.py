@@ -129,7 +129,12 @@ def clean_plain_text(text: str) -> str:
     broken = re.sub(r"<\s*/?\s*(?:br|p|div|li)\b[^>]*>", "\n", collapsed, flags=re.IGNORECASE)
     unescaped = html.unescape(re.sub(r"<[^>]*>", " ", broken))
     lines = (
-        " ".join("".join(ch if ch.isprintable() else " " for ch in line).split())
+        " ".join(
+            "".join(
+                ch if (ch.isprintable() and not common.is_disallowed_text_char(ch)) else " "
+                for ch in line
+            ).split()
+        )
         for line in unescaped.split("\n")
     )
     joined = "\n".join(line for line in lines if line)
@@ -319,6 +324,8 @@ def extract_shots(title_id: str, title: dict, manifest_media: list[dict] | None)
     if url_tid != title_id:
         raise ValueError(f"screenshots of {title_id} are filed under {url_tid}")
     folder_leaf = folder_path.rsplit("/", 1)[-1]
+    if folder_leaf not in common.ALLOWED_SHOT_FOLDERS:
+        raise ValueError(f"unsupported 3dsdb screenshot folder {folder_leaf!r} for {title_id}")
     return folder_leaf, min(len(numbers), common.MAX_SHOTS)
 
 
@@ -398,18 +405,43 @@ def pack_shard_payload(
 
     Each item is `(key, source, lang, text, shot_folder, shot_count, shot_id)`.
     """
+    common.validate_slug_ascii(platform, common.MAX_PLATFORM_LEN, context="shard platform")
     texts: list[tuple[str, str, str]] = []
     text_ids: dict[tuple[str, str, str], int] = {}
     index_lines: list[str] = []
+    prev_key = ""
 
     for key, source, lang, text, shot_folder, shot_count, shot_id in sorted(items, key=lambda row: row[0]):
+        common.validate_ascii_graphic_key(key, max_len=common.MAX_KEY_LEN, context=f"{platform} shard key")
+        if prev_key and key == prev_key:
+            raise ValueError(f"{platform} shard contains duplicate key {key!r}")
+        prev_key = key
+
         text_idx = ""
         if text:
+            common.validate_plain_text(text, context=f"{platform} shard {key} description", allow_lf_tab=True)
+            if len(text.encode("utf-8")) > common.MAX_TEXT_BYTES:
+                raise ValueError(
+                    f"{platform} shard {key} description exceeds {common.MAX_TEXT_BYTES} UTF-8 bytes"
+                )
+            common.validate_slug_ascii(source, common.MAX_SOURCE_LEN, context=f"{platform} shard {key} source")
+            if lang and not common.LANG_RE.match(lang):
+                raise ValueError(f"{platform} shard {key} invalid lang {lang!r}")
             token = (source, lang, text)
             if token not in text_ids:
                 text_ids[token] = len(texts)
                 texts.append(token)
             text_idx = str(text_ids[token])
+
+        if shot_count:
+            if isinstance(shot_count, bool) or not isinstance(shot_count, int) or not (1 <= shot_count <= common.MAX_SHOTS):
+                raise ValueError(f"{platform} shard {key} invalid shot_count {shot_count!r}")
+            if shot_folder not in common.ALLOWED_SHOT_FOLDERS:
+                raise ValueError(f"{platform} shard {key} invalid shot_folder {shot_folder!r}")
+            target_id = shot_id or key
+            if not common.TITLE_ID_RE.match(target_id):
+                raise ValueError(f"{platform} shard {key} invalid shot target_id {target_id!r}")
+
         folder_col = shot_folder if shot_count else ""
         count_col = str(shot_count) if shot_count else ""
         shot_id_col = shot_id if shot_count else ""
@@ -418,7 +450,9 @@ def pack_shard_payload(
 
     lines = [f"kgb-desc\t{common.SCHEMA_VERSION}\t{platform}", *index_lines]
     for tidx, (source, lang, text) in enumerate(texts):
-        lines.append(f"T\t{tidx}\t{source}\t{lang}\t{common.escape_tsv_text(text)}")
+        escaped = common.escape_tsv_text(text)
+        common.validate_plain_text(escaped, context=f"{platform} shard text #{tidx}", allow_lf_tab=False)
+        lines.append(f"T\t{tidx}\t{source}\t{lang}\t{escaped}")
 
     raw = ("\n".join(lines) + "\n").encode("utf-8")
     if len(raw) > max_raw_bytes:
@@ -430,6 +464,14 @@ def pack_shard_payload(
         raise ValueError(
             f"{platform} shard compressed size {len(packed)} exceeds limit {max_z_bytes} bytes"
         )
+    inflated = common.verify_zlib_stream(
+        packed,
+        max_packed=max_z_bytes,
+        max_raw=max_raw_bytes,
+        context=f"{platform} shard",
+    )
+    if inflated != raw:
+        raise ValueError(f"{platform} shard zlib round-trip mismatch")
     return raw, packed, len(index_lines), len(texts)
 
 
@@ -439,6 +481,7 @@ def write_platform_shards(
     buckets: dict[int, list[tuple[str, str, str, str, str, int, str]]],
 ) -> dict:
     """Write all 256 `.z` shards plus `manifest.tsv` for one platform and return stats."""
+    common.validate_slug_ascii(platform, common.MAX_PLATFORM_LEN, context="shard platform")
     pdir = out_dir / "desc" / platform
     pdir.mkdir(parents=True, exist_ok=True)
     manifest_lines = ["shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256"]
@@ -471,6 +514,7 @@ def write_platform_shards(
         total_texts += text_count
 
     manifest_bytes = ("\n".join(manifest_lines) + "\n").encode("utf-8")
+    common.validate_manifest_bytes(manifest_bytes, context=f"{platform} manifest.tsv")
     manifest_path = pdir / "manifest.tsv"
     manifest_path.write_bytes(manifest_bytes)
 
@@ -499,7 +543,21 @@ def write_platform_shards(
 def write_shots_table(out_path: Path, header: str, rows: list[str]) -> dict:
     """Write a deterministic gzipped screenshot pointer table and return summary metrics."""
     raw = ("\n".join([header, *rows]) + "\n").encode("utf-8")
+    if len(raw) > common.MAX_SHOTS_RAW_BYTES:
+        raise ValueError(f"{out_path}: shots table raw size {len(raw)} exceeds limit {common.MAX_SHOTS_RAW_BYTES}")
     packed = common.compress_gzip(raw)
+    if len(packed) > common.MAX_SHOTS_PACKED_BYTES:
+        raise ValueError(
+            f"{out_path}: shots table packed size {len(packed)} exceeds limit {common.MAX_SHOTS_PACKED_BYTES}"
+        )
+    inflated = common.verify_gzip_stream(
+        packed,
+        max_packed=common.MAX_SHOTS_PACKED_BYTES,
+        max_raw=common.MAX_SHOTS_RAW_BYTES,
+        context=str(out_path),
+    )
+    if inflated != raw:
+        raise ValueError(f"{out_path}: gzip round-trip mismatch")
     common.write_bytes_atomic(out_path, packed)
     return {
         "rows": len(rows),

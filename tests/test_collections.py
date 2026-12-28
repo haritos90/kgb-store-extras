@@ -3,6 +3,7 @@
 
 import gzip
 import hashlib
+import importlib.util
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,16 @@ ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "tests" / "fixtures"
 VALIDATE = ROOT / "scripts" / "validate_collections.py"
 BUILD = ROOT / "scripts" / "build_collections.py"
+
+
+def load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 class TestCollectionsValidatorAndBuilder(unittest.TestCase):
@@ -275,6 +286,168 @@ class TestCollectionsValidatorAndBuilder(unittest.TestCase):
             res = self._run_validate(col_dir, aud_dir)
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Layer 5", res.stderr)
+
+    def test_source_url_safety_parity_with_rust(self):
+        builder = load_module("scripts.build_collections", BUILD)
+        valid_meta = {
+            "id": "nds-sample-top1",
+            "platform": "nds",
+            "category": "top_rated",
+            "title": "Top DS Racing Sample",
+            "creator": "Handheld Archive",
+            "source_url": "https://example.org/videos/nds-top1?part=1#top",
+            "expected_count": "1",
+        }
+        valid_entries = [{"slot_rank": "1", "title_id_or_key": "A1NE", "note": "Clean racer."}]
+        raw, packed = builder.build_collections_bytes([(valid_meta, valid_entries)])
+        self.assertEqual(gzip.decompress(packed), raw)
+
+        adversarial_urls = [
+            "http://example.org/videos/nds-top1",
+            "javascript:alert(1)",
+            "data:text/plain,hello",
+            "https://user:pass@example.org/v",
+            "https://user@example.org/v",
+            "https://@example.org/v",
+            "https://localhost/v",
+            "https://sub.localhost/v",
+            "https://LOCALHOST./v",
+            "https://local/v",
+            "https://device.local/v",
+            "https://127.0.0.1/v",
+            "https://127.8.9.10/v",
+            "https://0.0.0.0/v",
+            "https://0.1.2.3/v",
+            "https://10.0.0.1/v",
+            "https://172.16.0.1/v",
+            "https://192.168.1.20/v",
+            "https://169.254.169.254/v",
+            "https://224.0.0.1/v",
+            "https://255.255.255.255/v",
+            "https://100.64.0.1/v",
+            "https://[::1]/v",
+            "https://[fe80::1]/v",
+            "https://0x7f000001/v",
+            "https://2130706433/v",
+            "https://0177.0.0.1/v",
+            "https://127.1/v",
+            "https://0x7f.0.0.1/v",
+            "https://../a",
+            "https://example.org/./v",
+            "https://example.org/../v",
+            "https://example.org/a/./b",
+            "https://example.org/a/../b",
+            "https://example.org/a/..",
+            "https://example.org/a/%2e%2e/b",
+            "https://example.org/has space",
+            'https://example.org/"quoted"',
+            "https://example.org/'quoted'",
+            "https://example.org/<tag>",
+            "https://example.org/back\\slash",
+            "https://example.org/\u202ev",
+            "https://example.org/\u009bv",
+            "https://example.org/\u2028v",
+            "https://example.org/\u200bv",
+            "https://bücher.example/v",
+            "https://example.org:0/v",
+            "https://example.org:99999/v",
+            "https://example.org:/v",
+            "https://example.org/" + ("a" * 500),
+        ]
+        for bad_url in adversarial_urls:
+            bad_meta = dict(valid_meta, source_url=bad_url)
+            with self.subTest(url=bad_url), self.assertRaises(ValueError):
+                builder.build_collections_bytes([(bad_meta, valid_entries)])
+
+        # Also verify end-to-end validator CLI rejects private/dot-segment URLs in catalog.tsv.
+        for bad_url in ("https://192.168.1.20/list", "https://localhost/list", "https://example.org/a/../b"):
+            with tempfile.TemporaryDirectory() as tmp:
+                col_dir, aud_dir = self._copy_valid_workspace(Path(tmp))
+                cat = col_dir / "catalog.tsv"
+                cat.write_text(
+                    cat.read_text(encoding="utf-8").replace("https://example.org/videos/nds-top1", bad_url),
+                    encoding="utf-8",
+                )
+                res = self._run_validate(col_dir, aud_dir)
+                self.assertNotEqual(res.returncode, 0, msg=f"accepted bad URL: {bad_url}")
+                self.assertIn("Layer 1", res.stderr)
+
+    def test_hidden_whitespace_text_expected_count_and_hm_order_rejected(self):
+        builder = load_module("scripts.build_collections", BUILD)
+        base_meta = {
+            "id": "nds-sample-top1",
+            "platform": "nds",
+            "category": "top_rated",
+            "title": "Top DS Racing Sample",
+            "creator": "Handheld Archive",
+            "source_url": "https://example.org/videos/nds-top1",
+            "expected_count": "1",
+        }
+        base_entries = [{"slot_rank": "1", "title_id_or_key": "A1NE", "note": ""}]
+        # Empty note is allowed.
+        builder.build_collections_bytes([(base_meta, base_entries)])
+
+        # Whitespace-only, blank-filler, hidden/bidi/C1/line-sep/angle-bracket text rejected.
+        bad_texts = [
+            "   ",
+            "\u00a0",
+            "\u2800",
+            "\u3164",
+            "\u3000",
+            "Title\u202eHidden",
+            "Title\u009bC1",
+            "Title\u2028LineSep",
+            "Title\u2029ParaSep",
+            "Title\u200bZero",
+            "Title\u200dJoiner",
+            "Title\x07Bell",
+            "Title<script>",
+        ]
+        for bad in bad_texts:
+            with self.subTest(bad_title=bad), self.assertRaises(ValueError):
+                builder.build_collections_bytes([(dict(base_meta, title=bad), base_entries)])
+            with self.subTest(bad_creator=bad), self.assertRaises(ValueError):
+                builder.build_collections_bytes([(dict(base_meta, creator=bad), base_entries)])
+            with self.subTest(bad_note=bad), self.assertRaises(ValueError):
+                builder.build_collections_bytes(
+                    [(base_meta, [{"slot_rank": "1", "title_id_or_key": "A1NE", "note": bad}])]
+                )
+
+        # CLI validator rejects whitespace-only title in catalog.tsv.
+        with tempfile.TemporaryDirectory() as tmp:
+            col_dir, aud_dir = self._copy_valid_workspace(Path(tmp))
+            cat = col_dir / "catalog.tsv"
+            cat.write_text(
+                cat.read_text(encoding="utf-8").replace("Top DS Racing Sample", "   "),
+                encoding="utf-8",
+            )
+            res = self._run_validate(col_dir, aud_dir)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Layer 1", res.stderr)
+
+        # Strict expected_count > 0, canonical integer, <= 250.
+        for bad_count in ("0", "-1", "01", "+1", "251"):
+            with self.subTest(expected_count=bad_count), self.assertRaises(ValueError):
+                builder.build_collections_bytes([(dict(base_meta, expected_count=bad_count), base_entries)])
+
+        # HM appearing before ranked entries is rejected both in build_collections_bytes and CLI validator.
+        hm_before_ranked = [
+            {"slot_rank": "HM", "title_id_or_key": "A2NE", "note": "Honorable mention"},
+            {"slot_rank": "1", "title_id_or_key": "A1NE", "note": "First place"},
+        ]
+        with self.assertRaises(ValueError):
+            builder.build_collections_bytes([(base_meta, hm_before_ranked)])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            col_dir, aud_dir = self._copy_valid_workspace(Path(tmp))
+            col_file = col_dir / "3ds-sample-top3.tsv"
+            lines = col_file.read_text(encoding="utf-8").splitlines()
+            # Move HM line before rank 3.
+            reordered = [lines[0], lines[1], lines[4], lines[2], lines[3]]
+            col_file.write_text("\n".join(reordered) + "\n", encoding="utf-8")
+            res = self._run_validate(col_dir, aud_dir)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Layer 2", res.stderr)
 
 
 if __name__ == "__main__":
