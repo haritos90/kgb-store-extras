@@ -96,6 +96,17 @@ class TestRepositoryHygiene(unittest.TestCase):
             "collection_id\tsource_url\tplatform\tfakeout_key\tfakeout_name\tslot_rank\tfakeout_ts\treason",
         )
 
+    def test_ci_workflow_pins_actions_and_uses_venv_ruff(self):
+        wf = ROOT / ".github" / "workflows" / "test.yml"
+        self.assertTrue(wf.is_file(), ".github/workflows/test.yml missing")
+        text = wf.read_text(encoding="utf-8")
+        self.assertRegex(text, r"(?m)^permissions:\s*\n\s+contents:\s*read\s*$")
+        self.assertRegex(text, r"uses:\s*actions/checkout@[0-9a-f]{40}\b")
+        self.assertNotRegex(text, r"uses:\s*actions/checkout@v\d+")
+        self.assertRegex(text, r"python3 -m venv\b")
+        self.assertRegex(text, r"/bin/pip\S*\s+install\b[^\n]*\bruff==\d+\.\d+\.\d+")
+        self.assertNotRegex(text, r"python3 -m pip install\b")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
