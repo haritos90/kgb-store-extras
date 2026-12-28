@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<datafile>
+  <game name="Solar Drift (USA)">
+    <id>A1NE</id>
+    <type>DS</type>
+    <locale lang="EN">
+      <title>Solar Drift</title>
+      <synopsis>Pilot modular hovercraft across sunlit desert circuits in high-speed championship races.</synopsis>
+    </locale>
+  </game>
+  <game name="Stub Entry (USA)">
+    <id>A2NE</id>
+    <type>DS</type>
+    <locale lang="EN">
+      <title>Stub Entry</title>
+      <synopsis>Also known as a short placeholder entry that must be filtered out automatically.</synopsis>
+    </locale>
+  </game>
+  <game name="Mini Chess (USA)">
+    <id>KS2E</id>
+    <type>DSiWare</type>
+    <locale lang="EN">
+      <title>Mini Chess</title>
+      <synopsis>Play quick tactical chess matches on compact boards with touch controls and puzzles.</synopsis>
+    </locale>
+  </game>
+  <game name="Card Match (USA)">
+    <id>KS3E</id>
+    <type>DSiWare</type>
+    <locale lang="EN">
+      <title>Card Match</title>
+      <synopsis>Flip colorful illustrated tiles and chain combos across sixty progressively tricky stages.</synopsis>
+    </locale>
+  </game>
+</datafile>

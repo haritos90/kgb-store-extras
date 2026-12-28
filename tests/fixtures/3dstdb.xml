@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<datafile>
+  <game name="Glacier Runner (USA)">
+    <id>G02E</id>
+    <type>3DS</type>
+    <locale lang="EN">
+      <title>Glacier Runner</title>
+      <synopsis>Race down frozen canyons and master icy shortcuts across twelve alpine tracks.</synopsis>
+    </locale>
+  </game>
+  <game name="Retro Hopper (USA)">
+    <id>V03E</id>
+    <type>VC</type>
+    <locale lang="EN">
+      <title>Retro Hopper</title>
+      <synopsis>Bounce across classic monochrome stages packed with hidden coins and timed jumps.</synopsis>
+    </locale>
+  </game>
+  <game name="Stub Alias">
+    <id>AT8E</id>
+    <type>3DS</type>
+    <locale lang="EN">
+      <title>Other Studio Title</title>
+      <synopsis>Also known as an unrelated stub entry with extra filler words to exceed forty characters.</synopsis>
+    </locale>
+  </game>
+</datafile>

@@ -1,0 +1,257 @@
+{
+  "schema_version": "1.0.0",
+  "sources": {
+    "3dsdb": {
+      "url": "https://github.com/ghost-land/3dsdb",
+      "commit": "0123456789abcdef0123456789abcdef01234567",
+      "raw_base_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/"
+    }
+  },
+  "titles": {
+    "00040000FFF00100": {
+      "title_id": "00040000FFF00100",
+      "kind": "game",
+      "name": "Starlight Quest",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-P-S01E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/base/00040000FFF00100/meta.json"
+        }
+      },
+      "description": {"source": "3dsdb", "text": "Explore crystal worlds."},
+      "metadata_3dsdb": {
+        "product_code": "CTR-P-S01E",
+        "description": "Explore crystal worlds &amp; sky islands.<br>Team up with your friends to solve puzzles across the galaxy."
+      },
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00100/screenshots/screenshot_1.jpg"},
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00100/screenshots/screenshot_2.jpg"},
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00100/screenshots/screenshot_3.jpg"}
+      ]
+    },
+    "00040000FFF00200": {
+      "title_id": "00040000FFF00200",
+      "kind": "game",
+      "name": "スターライトクエスト",
+      "alternative_names": [{"name": "Starlight Quest", "source": "ext"}],
+      "regions": ["JP"],
+      "product_code": "CTR-P-S01J",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/base/00040000FFF00200/meta.json"
+        }
+      },
+      "description": {"source": "3dsdb", "text": "星の世界を冒険するアクションゲームです。"},
+      "metadata_3dsdb": {
+        "product_code": "CTR-P-S01J",
+        "description": "星の世界を冒険するアクションゲームです。"
+      },
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00200/screenshots/screenshot_1.jpg"},
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00200/screenshots/screenshot_2.jpg"}
+      ]
+    },
+    "00040000FFF00300": {
+      "title_id": "00040000FFF00300",
+      "kind": "demo",
+      "name": "Starlight Quest Demo",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-B-S01E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/digital-demos/00040000FFF00300/meta.json"
+        }
+      },
+      "description": null,
+      "metadata_3dsdb": {"product_code": "CTR-B-S01E", "description": ""},
+      "media": []
+    },
+    "00040000FFF00400": {
+      "title_id": "00040000FFF00400",
+      "kind": "demo",
+      "name": "Starlight Quest Special Demo Version",
+      "alternative_names": [],
+      "regions": ["EU"],
+      "product_code": "CTR-N-D01P",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {},
+      "description": null,
+      "metadata_3dsdb": null,
+      "media": []
+    },
+    "00040000FFF00500": {
+      "title_id": "00040000FFF00500",
+      "kind": "game",
+      "name": "Glacier Runner",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-P-G02E",
+      "quality_flags": ["product_serial_sources_disagree", "review_3dsdb_artwork"],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/base/00040000FFF00500/meta.json"
+        }
+      },
+      "description": null,
+      "metadata_3dsdb": {"product_code": "CTR-P-ZZZE", "description": "Wrong game text."},
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00500/screenshots/screenshot_1.jpg"}
+      ]
+    },
+    "00040000FFF00600": {
+      "title_id": "00040000FFF00600",
+      "kind": "game",
+      "name": "グレーシャーランナー",
+      "alternative_names": [],
+      "regions": ["JP"],
+      "product_code": "CTR-P-G02J",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {},
+      "description": null,
+      "metadata_3dsdb": null,
+      "media": []
+    },
+    "00040000FFF00700": {
+      "title_id": "00040000FFF00700",
+      "kind": "game",
+      "name": "独自のゲーム",
+      "alternative_names": [],
+      "regions": ["JP"],
+      "product_code": "CTR-P-AT8J",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/base/00040000FFF00700/meta.json"
+        }
+      },
+      "description": {"source": "3dsdb", "text": "日本限定のパズルアドベンチャーです。"},
+      "metadata_3dsdb": {"product_code": "CTR-P-AT8J", "description": "日本限定のパズルアドベンチャーです。"},
+      "media": []
+    },
+    "00040000FFF00800": {
+      "title_id": "00040000FFF00800",
+      "kind": "game",
+      "name": "Other Studio Title",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-P-AT8E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/base/00040000FFF00800/meta.json"
+        }
+      },
+      "description": null,
+      "metadata_3dsdb": {"product_code": "CTR-P-AT8E", "description": ""},
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00800/screenshots/screenshot_1.jpg"}
+      ]
+    },
+    "00040000FFF00900": {
+      "title_id": "00040000FFF00900",
+      "kind": "demo",
+      "name": "Unrelated Kiosk Reel",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-H-S01E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {},
+      "description": null,
+      "metadata_3dsdb": null,
+      "media": []
+    },
+    "00040000FFF00A00": {
+      "title_id": "00040000FFF00A00",
+      "kind": "virtual_console",
+      "name": "Retro Hopper",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-N-V03E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/virtual-console/00040000FFF00A00/meta.json"
+        }
+      },
+      "description": null,
+      "metadata_3dsdb": {"product_code": "CTR-N-V03E", "description": ""},
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/00040000FFF00A00/screenshots/screenshot_1.jpg"}
+      ]
+    },
+    "000480044B533145": {
+      "title_id": "000480044B533145",
+      "kind": "dsiware",
+      "name": "Pocket Sketch",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "TWL-N-KS1E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/dsiware/000480044B533145/meta.json"
+        }
+      },
+      "description": {"source": "3dsdb", "text": "Draw pixel art."},
+      "metadata_3dsdb": {
+        "product_code": "TWL-N-KS1E",
+        "description": "Draw crisp pixel art and share your creations with friends."
+      },
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/000480044B533145/screenshots/screenshot_1.jpg"},
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/000480044B533145/screenshots/screenshot_2.jpg"}
+      ]
+    },
+    "000480044B533245": {
+      "title_id": "000480044B533245",
+      "kind": "dsiware",
+      "name": "Mini Chess",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "TWL-N-KS2E",
+      "quality_flags": [],
+      "relationships": {"base_titles": []},
+      "sources": {
+        "3dsdb": {
+          "metadata_url": "https://raw.githubusercontent.com/ghost-land/3dsdb/0123456789abcdef0123456789abcdef01234567/db/3ds/dsiware/000480044B533245/meta.json"
+        }
+      },
+      "description": null,
+      "metadata_3dsdb": {"product_code": "TWL-N-KS2E", "description": ""},
+      "media": [
+        {"role": "screenshot", "source": "3dsdb", "status": "available", "path": "assets/3dsdb/000480044B533245/screenshots/screenshot_1.jpg"}
+      ]
+    },
+    "0004000EFFF00100": {
+      "title_id": "0004000EFFF00100",
+      "kind": "addon",
+      "name": "Starlight Quest Update",
+      "alternative_names": [],
+      "regions": ["US"],
+      "product_code": "CTR-P-S01E",
+      "quality_flags": [],
+      "relationships": {"base_titles": ["00040000FFF00100"]},
+      "sources": {},
+      "description": null,
+      "metadata_3dsdb": null,
+      "media": []
+    }
+  }
+}

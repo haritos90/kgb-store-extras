@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0.0",
+  "source_commit": "0123456789abcdef0123456789abcdef01234567",
+  "titles": {
+    "00040000FFF00100": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00100/screenshots/screenshot_1.jpg"},
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00100/screenshots/screenshot_2.jpg"},
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00100/screenshots/screenshot_3.jpg"}
+    ],
+    "00040000FFF00200": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00200/screenshots/screenshot_1.jpg"},
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00200/screenshots/screenshot_2.jpg"}
+    ],
+    "00040000FFF00500": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00500/screenshots/screenshot_1.jpg"}
+    ],
+    "00040000FFF00800": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00800/screenshots/screenshot_1.jpg"}
+    ],
+    "00040000FFF00A00": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/00040000FFF00A00/screenshots/screenshot_1.jpg"}
+    ],
+    "000480044B533145": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/000480044B533145/screenshots/screenshot_1.jpg"},
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/000480044B533145/screenshots/screenshot_2.jpg"}
+    ],
+    "000480044B533245": [
+      {"source": "3dsdb", "role": "screenshot", "status": "available", "path": "assets/3dsdb/000480044B533245/screenshots/screenshot_1.jpg"}
+    ]
+  }
+}

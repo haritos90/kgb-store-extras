@@ -1,0 +1,14 @@
+title	kind	update	dlc	released	genres	features	languages	platform	name	publisher	product
+00040000FFF00100	game	1.1.0		16000	action|puzzle	online	en	card_download	Starlight Quest	Example Soft	CTR-P-S01E
+00040000FFF00200	game			16000	action|puzzle		ja	card_download	スターライトクエスト	Example Soft	CTR-P-S01J
+00040000FFF00300	demo			15990	action		en	download	Starlight Quest Demo	Example Soft	CTR-B-S01E
+00040000FFF00400	demo			15995	action		en	download	Starlight Quest Special Demo Version	Example Soft	CTR-N-D01P
+00040000FFF00500	game			16100	racing		en	card_download	Glacier Runner	Alpine Studio	CTR-P-G02E
+00040000FFF00600	game			16100	racing		ja	card_download	グレーシャーランナー	Alpine Studio	CTR-P-G02J
+00040000FFF00700	game			16200	adventure		ja	card_download	独自のゲーム	Harbor Games	CTR-P-AT8J
+00040000FFF00800	game			16250	puzzle		en	card_download	Other Studio Title	Cedar Works	CTR-P-AT8E
+00040000FFF00900	demo			16300	action		en	download	Unrelated Kiosk Reel	Example Soft	CTR-H-S01E
+00040000FFF00A00	virtual_console			16400	platform		en	gb	Retro Hopper	Classic Guild	CTR-N-V03E
+0004000EFFF00100	addon	1.1.0							Starlight Quest Update	Example Soft	CTR-P-S01E
+000480044B533145	dsiware			15000	utility		en	dsiware	Pocket Sketch	Pixel Forge	TWL-N-KS1E
+000480044B533245	dsiware			15100	board		en	dsiware	Mini Chess	Board Craft	TWL-N-KS2E
