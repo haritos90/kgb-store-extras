@@ -204,6 +204,102 @@ class TestCollectionsValidatorAndBuilder(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("Layer 3", res.stderr)
 
+    def test_layer3_recognizes_psx_serial_and_extended_catalog_keys(self):
+        validator = load_module("scripts.validate_collections", VALIDATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            col_dir = base / "collections"
+            aud_dir = base / "audit"
+            retro_dir = base / "retro"
+            col_dir.mkdir()
+            aud_dir.mkdir()
+            retro_dir.mkdir()
+
+            (retro_dir / "psx.tsv").write_text(
+                "serial\tdisc\tname\tregion\trev\ttags\tyear\tpublisher\tgenres\tplayers\tkinds\n"
+                "SLUS-00067\t\tCastle Night (USA)\tUSA\t\t\t1997\tExample Studios\taction|adventure\t1\tbts\n"
+                "SLES-01234-d2\t2\tDual Disc Tale (Europe)\tEurope\t\t\t1998\tSample Works\trpg\t1\tb\n",
+                encoding="utf-8",
+            )
+            (col_dir / "catalog.tsv").write_text(
+                "id\tplatform\tcategory\ttitle\tcreator\tsource_url\texpected_count\tstatus\n"
+                "psx-sample-top1\tpsx\thidden_gems\tSample PSX Top 1\tRetro Lab\thttps://example.org/videos/psx-top1\t1\tverified\n",
+                encoding="utf-8",
+            )
+            (col_dir / "psx-sample-top1.tsv").write_text(
+                "slot_rank\ttitle_id_or_key\tnote\n"
+                "1\tSLUS-00067\tLandmark gothic action platformer.\n",
+                encoding="utf-8",
+            )
+            (aud_dir / "excluded_fakeouts.tsv").write_text(
+                "collection_id\tsource_url\tplatform\tfakeout_key\tfakeout_name\tslot_rank\tfakeout_ts\treason\n",
+                encoding="utf-8",
+            )
+            (aud_dir / "psx-sample-top1.audit.tsv").write_text(
+                "collection_id\tplatform\tslot_rank\ttitle_id_or_key\treveal_ts\trecap_confirmed\tfakeouts_excluded\treviewer_1\treviewer_2\n"
+                "psx-sample-top1\tpsx\t1\tSLUS-00067\t03:15\tyes\t\talice\tbob\n",
+                encoding="utf-8",
+            )
+
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(VALIDATE),
+                    "--collections-dir",
+                    str(col_dir),
+                    "--audit-dir",
+                    str(aud_dir),
+                    "--games-tsv",
+                    str(FIXTURES / "games.tsv"),
+                    "--retro-dir",
+                    str(retro_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            # Unknown PSX serial still fails Layer 3.
+            for p in (col_dir / "psx-sample-top1.tsv", aud_dir / "psx-sample-top1.audit.tsv"):
+                p.write_text(p.read_text(encoding="utf-8").replace("SLUS-00067", "SLUS-99999"), encoding="utf-8")
+            bad_res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(VALIDATE),
+                    "--collections-dir",
+                    str(col_dir),
+                    "--audit-dir",
+                    str(aud_dir),
+                    "--games-tsv",
+                    str(FIXTURES / "games.tsv"),
+                    "--retro-dir",
+                    str(retro_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad_res.returncode, 0)
+            self.assertIn("Layer 3", bad_res.stderr)
+
+            # Direct catalog loader checks for extended key columns (serial, romset, md5, key, id, title_id).
+            for plat, header, row_val in (
+                ("psx", "serial\tname", "SLUS-00067\tCastle Night"),
+                ("fbneo", "romset\tname", "mslug\tMetal Slug"),
+                ("gb", "md5\tname", "0123456789ab\tSample Hack"),
+                ("gba", "key\tname", "88dab27f\tSample Entry"),
+                ("nes", "id\tname", "nes-001\tSample Entry"),
+                ("dsi", "title_id\tname", "000480044B533145\tSample DSi"),
+            ):
+                (retro_dir / f"{plat}.tsv").write_text(f"{header}\n{row_val}\n", encoding="utf-8")
+                keys = validator._load_platform_catalog(plat, None, retro_dir)
+                self.assertIn(row_val.split("\t")[0], keys, msg=f"missing key for header {header!r}")
+
     def test_layer4_rejects_excluded_fakeout_inline_and_master_denylist(self):
         # Case A: fake-out key appears in slot's own fakeouts_excluded column
         with tempfile.TemporaryDirectory() as tmp:

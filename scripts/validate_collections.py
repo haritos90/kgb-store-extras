@@ -166,19 +166,26 @@ def _load_platform_catalog(
     keys: set[str] = set()
     if "romset" in header:
         for row in rows:
-            if row.get("romset"):
-                keys.add(row["romset"])
+            val = row.get("romset", "")
+            if val:
+                keys.add(val)
+    elif "serial" in header:
+        for row in rows:
+            val = row.get("serial", "")
+            if val:
+                keys.add(val)
     else:
         for row in rows:
             crc = row.get("crc", "")
             size = row.get("size", "")
-            code = row.get("code", "")
             if crc:
                 keys.add(crc)
                 if size:
                     keys.add(f"{crc}:{size}")
-            if code:
-                keys.add(code)
+            for col in ("code", "md5", "key", "id", "title_id"):
+                val = row.get(col, "")
+                if val:
+                    keys.add(val)
     return keys
 
 
