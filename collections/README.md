@@ -13,7 +13,7 @@ id	platform	category	title	creator	source_url	expected_count	status
 | Column | Constraint |
 | --- | --- |
 | `id` | Unique lowercase slug matching `^[a-z0-9][a-z0-9-]{1,62}$` |
-| `platform` | Catalog platform key (`3ds`, `nds`, `dsi`, `gba`, `gb`, `gbc`, `nes`, `snes`, `md`, `sms`, `gg`, `pce`, `psx`, `fbneo`, `mame2003`) |
+| `platform` | Catalog platform key (`3ds`, `nds`, `dsi`, `gba`, `gb`, `gbc`, `nes`, `snes`, `md`, `sms`, `gg`, `pce`, `psx`, `fbneo`, `mame2003`, `mame2000`, `fds`, `vb`, `ngp`, `ngpc`, `ws`, `wsc`, `lynx`, `a2600`, `a7800`, `pokemini`, `sg1000`, `coleco`, `msx`, `msx2`, `intv`, `32x`) |
 | `category` | One of `top_rated`, `popular`, `graphics`, `hardest`, `hidden_gems`, `achievements`, `creator_picks` |
 | `title` | Concise display title (1 to 64 characters, no tabs or newlines) |
 | `creator` | Creator or source attribution name (1 to 64 characters) |

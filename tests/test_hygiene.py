@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Public repository hygiene, markdown single-line, and schema header checks."""
 
+import importlib.util
 import re
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -16,8 +18,9 @@ FORBIDDEN_PATTERNS = (
     ("internal decision ID", re.compile(r"\b" + "decision" + r"-\d+\b", re.IGNORECASE)),
     ("internal finding ID", re.compile(r"\b" + "finding" + r"-\d+\b", re.IGNORECASE)),
     ("internal card ID", re.compile(r"\b" + "q-" + r"[a-z0-9]{6}\b")),
-    ("private workspace path", re.compile(r"local/" + "hub3d")),
-    ("private ledger path", re.compile(r"\b" + "backlog" + r"/")),
+    ("private workspace path", re.compile(r"local/\x68\x75\x62\x33\x64")),
+    ("private ledger path", re.compile(r"\b\x62\x61\x63\x6b\x6c\x6f\x67/")),
+    ("internal design jargon", re.compile(r"\b(?:Way [A-E]|way_[a-e])\b")),
 )
 
 
@@ -106,6 +109,34 @@ class TestRepositoryHygiene(unittest.TestCase):
         self.assertRegex(text, r"python3 -m venv\b")
         self.assertRegex(text, r"/bin/pip\S*\s+install\b[^\n]*\bruff==\d+\.\d+\.\d+")
         self.assertNotRegex(text, r"python3 -m pip install\b")
+
+    def test_collections_readme_lists_all_allowed_platforms(self):
+        spec = importlib.util.spec_from_file_location(
+            "scripts.validate_collections", ROOT / "scripts" / "validate_collections.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["scripts.validate_collections"] = mod
+        spec.loader.exec_module(mod)
+
+        readme_text = (ROOT / "collections" / "README.md").read_text(encoding="utf-8")
+        platform_lines = [ln for ln in readme_text.splitlines() if ln.startswith("| `platform` |")]
+        self.assertEqual(len(platform_lines), 1, "expected one platform row in collections/README.md")
+        documented = set(re.findall(r"`([a-z0-9]+)`", platform_lines[0].split("|")[2]))
+        self.assertEqual(documented, set(mod.ALLOWED_PLATFORMS))
+
+    def test_forbidden_patterns_catch_synthetic_leaks(self):
+        samples = (
+            "local/" + bytes.fromhex("6875623364").decode("ascii") + "/agents",
+            bytes.fromhex("6261636b6c6f67").decode("ascii") + "/tasks",
+            "Way " + "A template",
+            "templates/" + "way_" + "a.rsf",
+        )
+        for sample in samples:
+            self.assertTrue(
+                any(pat.search(sample) for _, pat in FORBIDDEN_PATTERNS),
+                msg=f"forbidden patterns missed synthetic leak: {sample!r}",
+            )
 
 
 if __name__ == "__main__":
