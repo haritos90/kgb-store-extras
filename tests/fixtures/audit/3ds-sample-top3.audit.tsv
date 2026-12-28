@@ -1,0 +1,5 @@
+collection_id	platform	slot_rank	title_id_or_key	reveal_ts	recap_confirmed	fakeouts_excluded	reviewer_1	reviewer_2
+3ds-sample-top3	3ds	1	00040000FFF00100	08:15	yes	00040000FFF00800@07:58[comedic_fakeout]	alice	bob
+3ds-sample-top3	3ds	2	00040000FFF00500	05:40	yes		alice	bob
+3ds-sample-top3	3ds	3	00040000FFF00A00	02:30	yes		alice	bob
+3ds-sample-top3	3ds	HM	000480044B533145	10:05	yes		alice	bob

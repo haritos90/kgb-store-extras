@@ -1,0 +1,3 @@
+id	platform	category	title	creator	source_url	expected_count	status
+3ds-sample-top3	3ds	graphics	Graphically Impressive Sample	Retro Countdown Lab	https://example.org/videos/3ds-top3	3	verified
+nds-sample-top1	nds	top_rated	Top DS Racing Sample	Handheld Archive	https://example.org/videos/nds-top1	1	verified

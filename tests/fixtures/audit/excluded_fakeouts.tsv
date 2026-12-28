@@ -1,0 +1,3 @@
+collection_id	source_url	platform	fakeout_key	fakeout_name	slot_rank	fakeout_ts	reason
+3ds-sample-top3	https://example.org/videos/3ds-top3	3ds	00040000FFF00800	Other Studio Title	1	07:58	comedic_fakeout
+nds-sample-top1	https://example.org/videos/nds-top1	nds	A2NE	Stub Entry	1	00:55	comedic_fakeout
