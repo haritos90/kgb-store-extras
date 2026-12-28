@@ -1,0 +1,95 @@
+# kgb-store-extras
+
+On-demand game descriptions, screenshot pointer manifests, curated discovery collections, and signed store index tooling for KGB. Everything here is metadata and build tooling only; no ROMs, CIAs, BIOS files, keys, or mirrored copyrighted artwork are included.
+
+## Repository layout
+
+| Path | Holds |
+| --- | --- |
+| [`scripts/common.py`](scripts/common.py) | Shared deterministic zlib/gzip, CRC32 sharding, SHA-256, and TSV escaping helpers |
+| [`scripts/build_shards.py`](scripts/build_shards.py) | Deterministic 256-shard description and screenshot pointer builder for `3ds`, `nds`, and `dsi` |
+| [`scripts/validate_collections.py`](scripts/validate_collections.py) | Five-layer fake-out audit validator for curated collections |
+| [`scripts/build_collections.py`](scripts/build_collections.py) | Validated curated collections packer emitting deterministic `collections.tsv.gz` |
+| [`scripts/build_index.py`](scripts/build_index.py) | Deterministic `store.index.tsv` master manifest builder ready for Ed25519 signing |
+| [`schemas/formats.md`](schemas/formats.md) | Byte-level and TSV specifications for shards, screenshot pointers, collections, ranks, and `store.index.tsv` |
+| [`collections/`](collections/) | Verified curated collection definitions (`catalog.tsv` and `<id>.tsv`) |
+| [`audit/`](audit/) | Mandatory fake-out verification logs (`<id>.audit.tsv` and `excluded_fakeouts.tsv`) |
+| [`tests/`](tests/) | Automated unit, integration, determinism, malformed-input, fake-out rejection, and hygiene checks |
+
+## Generated artifacts and schemas
+
+Full byte-level specifications live in [`schemas/formats.md`](schemas/formats.md). Each published output is deterministic across runs when given the same inputs and `SOURCE_DATE_EPOCH`.
+
+| Artifact | Purpose | Preload policy |
+| --- | --- | --- |
+| `store.index.tsv` + `store.index.tsv.sig` | Ed25519-signed master manifest pinning shard manifests, screenshot tables, collections, ranks, and upstream `3dsdb` commit SHA | Preloaded (~1 KB) |
+| `desc/<sys>/<00..ff>.z` | 256 zlib-compressed on-demand shards per platform (`3ds`, `nds`, `dsi`) with deduplicated descriptions and per-title screenshot pointers | On-demand (~5–6 KB per Details open; 0 bytes preloaded) |
+| `desc/<sys>/manifest.tsv` | 256-row per-shard integrity manifest (`raw_bytes`, `z_bytes`, `keys`, `texts`, `sha256`) pinned by `store.index.tsv` | Verification manifest |
+| `shots/<sys>.shots.tsv.gz` | Compact gzipped table of verified `3dsdb` screenshot folders and counts (`3ds` and `dsi`) | Optional lightweight preload (~18 KB gzipped for 3DS) |
+| `collections.tsv.gz` | Compact gzipped curated shelves across platforms (`C` headers and `M` ranked memberships) | Preloaded (~10 KB gzipped) |
+| `ranks/<sys>.ranks.tsv.gz` | Optional lazy per-platform popularity, critic, and RetroAchievements metrics table | Lazy per platform (~10–15 KB gzipped) |
+
+## Five-layer fake-out audit protocol
+
+Creator-derived rankings frequently open countdown slots with comedic fake-outs before revealing the real game. Every curated collection must pass all five layers enforced by [`scripts/validate_collections.py`](scripts/validate_collections.py) before [`scripts/build_collections.py`](scripts/build_collections.py) will pack `collections.tsv.gz`.
+
+1. **Layer 1 — Staging isolation and registry hygiene**: Automated drafts belong only in ignored `staging/` directories; `collections/catalog.tsv` accepts only `status=verified` entries with valid categories, `https://` source URLs, creator attribution, and concise original notes (<= 120 chars).
+2. **Layer 2 — Strict slot cardinality and key uniqueness**: Every ranked collection must contain exact slots `1..N` matching `expected_count` with zero gaps, zero duplicate ranks, zero duplicate game keys, and an exact 1-to-1 audit table match in `audit/<collection_id>.audit.tsv`.
+3. **Layer 3 — Catalog resolution**: Every `title_id_or_key` must resolve against the platform's catalog table (`3ds-games-info` `games.tsv` or `retro-games-info` `<platform>.tsv`).
+4. **Layer 4 — Fake-out denylist disjointness**: No collection entry may match any decoy listed in `audit/<collection_id>.audit.tsv`'s `fakeouts_excluded` column or in `audit/excluded_fakeouts.tsv` for the same collection or `(source_url, platform)`.
+5. **Layer 5 — Reveal proof, two-pass sign-off, and deterministic gzip**: Every audit row requires a valid non-empty `reveal_ts`, `recap_confirmed=yes`, and two distinct reviewers (`reviewer_1 != reviewer_2`); packing writes deterministic gzip (`mtime=0`, level 9).
+
+## Building and verifying locally
+
+All tools accept explicit CLI paths and never rely on hardcoded directories or network access.
+
+```sh
+python3 -I -B scripts/build_shards.py \
+  --out-dir out \
+  --games-json path/to/games.json \
+  --media-manifest path/to/media-manifest.json \
+  --games-tsv path/to/3ds-games-info/games.tsv \
+  --gametdb-3ds path/to/3dstdb.xml \
+  --gametdb-ds path/to/dstdb.xml \
+  --nds-tsv path/to/retro-games-info/tables/nds.tsv \
+  --dsi-tsv path/to/retro-games-info/tables/dsi.tsv
+
+python3 -I -B scripts/build_collections.py \
+  --collections-dir collections \
+  --audit-dir audit \
+  --games-tsv path/to/3ds-games-info/games.tsv \
+  --retro-dir path/to/retro-games-info/tables \
+  --out out/collections.tsv.gz
+
+SOURCE_DATE_EPOCH=1700000000 python3 -I -B scripts/build_index.py \
+  --data-dir out \
+  --3dsdb-commit 657f94d9c57ffab3fd653d11ac0364120f9ddb35 \
+  --out out/store.index.tsv
+```
+
+When signed at publish time with an Ed25519 key matching `store.pub`, clients verify `store.index.tsv` with OpenSSL 3+ or `ed25519-compact`:
+
+```sh
+openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig
+```
+
+Run the offline automated test suite and linter:
+
+```sh
+bash tests/run.sh
+```
+
+## Credits and data attribution
+
+- **3dsdb** (<https://github.com/ghost-land/3dsdb>, GPL-3.0) — Nintendo 3DS and DSiWare eShop descriptions and upstream screenshot paths (pinned by commit SHA; screenshots are fetched directly from upstream by clients rather than mirrored here).
+- **GameTDB** (<https://www.gametdb.com>) — Nintendo DS, DSi, and supplemental 3DS synopses used with attribution; submit new entries and corrections upstream at GameTDB.
+- **Wikipedia & Wikidata** (<https://www.wikipedia.org>, CC BY-SA 4.0; <https://www.wikidata.org>, CC0 1.0) — Optional retro game summaries (CC BY-SA 4.0) and open notability/pageviews signals (CC0).
+- **RetroAchievements** (<https://retroachievements.org>) — Optional retro and DS/DSi player counts, achievement counts, points, and difficulty ratio metrics.
+- **libretro-database & libretro-thumbnails** (<https://github.com/libretro/libretro-database>, CC BY-SA 4.0) — Retro platform keys and artwork naming conventions via `retro-games-info`.
+- **Curated list creators** — Each curated collection stores only canonical game IDs, ranks, concise original factual notes, creator name, and source URL; no creator scripts or commentary text are copied verbatim.
+
+Game titles, publisher names, and publisher blurbs belong to their respective owners and are used solely for title identification and informational display.
+
+## License
+
+Build, validation, and test scripts in this repository are licensed under the GNU General Public License v3.0 or later ([`LICENSE`](LICENSE)). Derived text data carries the license and attribution terms of its respective upstream sources listed above (including CC BY-SA 4.0 for Wikipedia-derived summaries and GameTDB attribution for GameTDB synopses).
