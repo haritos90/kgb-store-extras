@@ -136,7 +136,7 @@ class TestBuildDescPack(unittest.TestCase):
             self.assertEqual(by_pair[pair], (want_u8, count), msg=f"mismatch for {tid}")
         self.mod.verify_round_trip(blob, entries)
 
-    def test_splits_blocks_when_compressed_size_exceeds_limit_and_enforces_ws1_caps(self):
+    def test_splits_blocks_when_compressed_size_exceeds_limit_and_enforces_pack_caps(self):
         self.assertEqual(self.v2.MAX_DESC_PACK_ENTRIES, 65_536)
         self.assertEqual(self.v2.MAX_DESC_PACK_BLOCKS, 4_096)
         self.assertEqual(self.v2.MAX_DESC_PACK_BLOCK_Z, 32_768)
