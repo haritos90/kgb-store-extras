@@ -1,0 +1,10 @@
+kind	key	sha256	raw_bytes	packed_bytes	count	extra
+meta	schema_version	1	0	0	0	
+meta	signed_at	1798531886	0	0	0	
+meta	3dsdb_commit	657f94d9c57ffab3fd653d11ac0364120f9ddb35	0	0	0	https://raw.githubusercontent.com/ghost-land/3dsdb/{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg
+desc	3ds	3e0f968c70f73932610c91f2fdadb1b173dadc58e328e02f36b4f56fc1eba747	3392196	1478313	7191	shards=256;max_raw=22779;max_z=10086;with_desc=7191;with_shots=6299
+desc	dsi	131a2d094a723b8cbf6c9dc198d6a4ab66252fcc3e5e9c3a91d4229a41af6828	627268	300321	987	shards=256;max_raw=11791;max_z=4926;with_desc=987;with_shots=841
+desc	nds	5786bd448d089f3948abdc8981875e4d1c3e023aff69e157a98c1adc63a4b4c3	975124	482887	3246	shards=256;max_raw=13311;max_z=6323;with_desc=3246;with_shots=0
+shots	3ds	e538e4ee793984091f46910c2763f3c25ce8b9e547a1e9e4cbc0d41c1986c03c	166442	18376	6299	packed_sha256=9a86c1c6de6a85075cbc00e35c202cb5bc45ee904be19c9c9d9887268009b21d;path=shots/3ds.shots.tsv.gz
+shots	dsi	82a5e05eee67219dcb3169d5075fd726635e24f1f8dc3d18215ed16612904078	26936	4591	841	packed_sha256=b3bb0b27efdcd725ecca55bda9cc59e72f1a68b4d9d368d2415e67a744d3a7af;path=shots/dsi.shots.tsv.gz
+collections	all	c2328ff409f097e93cc1e98769dfa7d3132669c5ec3b770b4afe354cb13f4513	18	38	0	entries=0;packed_sha256=42b9a9aa58b9d2fcbda2fd8a88e32b952c87d16617bd40dd84ad309a5007696f;path=collections.tsv.gz
