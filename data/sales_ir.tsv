@@ -1,0 +1,230 @@
+platform	match_kind	match_value	canonical_title	sales_k	ir_source	as_of_year
+3ds	stem3	AMK	Mario Kart 7	18990	nintendo-ir	2024
+3ds	stem3	EKJ	Pokemon X	16730	nintendo-ir-pair	2024
+3ds	stem3	EK2	Pokemon Y	16730	nintendo-ir-pair	2024
+3ds	stem3	BND	Pokemon Sun	16330	nintendo-ir-pair	2024
+3ds	stem3	BNE	Pokemon Moon	16330	nintendo-ir-pair	2024
+3ds	stem3	ECR	Pokemon Omega Ruby	14620	nintendo-ir-pair	2024
+3ds	stem3	ECL	Pokemon Alpha Sapphire	14620	nintendo-ir-pair	2024
+3ds	stem3	ABE	New Super Mario Bros. 2	13420	nintendo-ir	2024
+3ds	stem3	EGD	Animal Crossing: New Leaf	13060	nintendo-ir	2024
+3ds	stem3	EAA	Animal Crossing: New Leaf - Welcome amiibo	13060	nintendo-ir	2024
+3ds	stem3	ARE	Super Mario 3D Land	12890	nintendo-ir	2024
+3ds	stem3	AXC	Super Smash Bros. for Nintendo 3DS	9640	nintendo-ir	2024
+3ds	stem3	A2A	Pokemon Ultra Sun	9230	nintendo-ir-pair	2024
+3ds	stem3	A2B	Pokemon Ultra Moon	9230	nintendo-ir-pair	2024
+3ds	stem3	EC6	Tomodachi Life	6720	nintendo-ir	2024
+3ds	stem3	AGG	Luigi's Mansion: Dark Moon	6480	nintendo-ir	2022
+3ds	stem3	AQE	The Legend of Zelda: Ocarina of Time 3D	6440	nintendo-ir	2022
+3ds	stem3	ADA	nintendogs + cats	4690	nintendo-ir	2022
+3ds	stem3	ADB	nintendogs + cats	4690	nintendo-ir	2022
+3ds	stem3	ADC	nintendogs + cats	4690	nintendo-ir	2022
+3ds	stem3	BXX	Monster Hunter Generations	4300	capcom-platinum	2024
+3ds	stem3	BZL	The Legend of Zelda: A Link Between Worlds	4260	nintendo-ir	2022
+3ds	stem3	BFG	Monster Hunter 4 Ultimate	4200	capcom-platinum	2024
+3ds	stem3	AH4	Monster Hunter 4	4100	capcom-platinum	2024
+3ds	stem3	AJH	Super Mario Maker for Nintendo 3DS	3790	nintendo-ir	2022
+3ds	stem3	EDH	Animal Crossing: Happy Home Designer	3510	nintendo-ir	2022
+3ds	stem3	AJR	The Legend of Zelda: Majora's Mask 3D	3460	nintendo-ir	2022
+3ds	stem3	BFW	Fire Emblem Fates: Birthright	3090	nintendo-ir-pair	2022
+3ds	stem3	BFX	Fire Emblem Fates: Conquest	3090	nintendo-ir-pair	2022
+3ds	stem3	ATS	Mario Party: Island Tour	2950	nintendo-ir	2022
+3ds	stem3	AYT	Donkey Kong Country Returns 3D	2940	nintendo-ir	2022
+3ds	stem3	AYM	Mario & Luigi: Dream Team	2700	nintendo-ir	2022
+3ds	stem3	BAL	Kirby: Triple Deluxe	2660	nintendo-ir	2022
+3ds	stem3	AMH	Monster Hunter 3 Ultimate	2600	capcom-platinum	2024
+3ds	stem3	AG5	Paper Mario: Sticker Star	2490	nintendo-ir	2022
+3ds	stem3	AFE	Fire Emblem Awakening	2370	nintendo-ir	2022
+3ds	stem3	ATA	Yoshi's New Island	2060	nintendo-ir	2022
+3ds	stem3	AGQ	Monster Hunter XX	1800	capcom-platinum	2024
+3ds	stem3	AT3	Kirby: Planet Robobot	1640	nintendo-ir	2022
+3ds	stem3	AGA	Mario Tennis Open	1580	nintendo-ir	2022
+3ds	stem3	AKD	Kid Icarus: Uprising	1370	nintendo-ir	2022
+3ds	stem3	EA3	The Legend of Zelda: Tri Force Heroes	1360	nintendo-ir	2022
+3ds	stem3	ASS	Super Street Fighter IV: 3D Edition	1300	capcom-platinum	2024
+3ds	stem3	ADQ	Miitopia	1220	nintendo-ir	2022
+3ds	stem3	ANR	Star Fox 64 3D	1100	nintendo-ir	2022
+3ds	stem3	BTR	Bravely Default	1000	square-enix-ir	2014
+3ds	stem3	AJJ	Fire Emblem Echoes: Shadows of Valentia	1000	nintendo-ir	2022
+nds	name_exact	New Super Mario Bros.	New Super Mario Bros.	30800	nintendo-ir	2024
+nds	name_exact	Mario Kart DS	Mario Kart DS	23600	nintendo-ir	2024
+nds	name_exact	Pokemon - Diamond Version	Pokemon Diamond	17670	nintendo-ir-pair	2024
+nds	name_exact	Pokemon - Pearl Version	Pokemon Pearl	17670	nintendo-ir-pair	2024
+nds	name_exact	Pokemon - Black Version	Pokemon Black	15640	nintendo-ir-pair	2024
+nds	name_exact	Pokemon - White Version	Pokemon White	15640	nintendo-ir-pair	2024
+nds	name_exact	Pokemon - HeartGold Version	Pokemon HeartGold	12720	nintendo-ir-pair	2024
+nds	name_exact	Pokemon - SoulSilver Version	Pokemon SoulSilver	12720	nintendo-ir-pair	2024
+nds	name_exact	Animal Crossing - Wild World	Animal Crossing: Wild World	11750	nintendo-ir	2024
+nds	name_exact	Super Mario 64 DS	Super Mario 64 DS	11060	nintendo-ir	2024
+nds	name_exact	Mario Party DS	Mario Party DS	9310	nintendo-ir	2022
+nds	name_exact	Pokemon - Black Version 2	Pokemon Black 2	8520	nintendo-ir-pair	2022
+nds	name_exact	Pokemon - White Version 2	Pokemon White 2	8520	nintendo-ir-pair	2022
+nds	name_exact	Pokemon - Platinum Version	Pokemon Platinum	7600	nintendo-ir	2022
+nds	name_exact	Dragon Quest IX - Sentinels of the Starry Skies	Dragon Quest IX	5350	square-enix-ir	2022
+nds	name_exact	Big Brain Academy	Big Brain Academy	5010	nintendo-ir	2022
+nds	name_exact	The Legend of Zelda - Phantom Hourglass	The Legend of Zelda: Phantom Hourglass	4760	nintendo-ir	2022
+nds	name_exact	Mario & Luigi - Bowser's Inside Story	Mario & Luigi: Bowser's Inside Story	4560	nintendo-ir	2022
+nds	name_exact	Professor Layton and the Curious Village	Professor Layton and the Curious Village	4490	level5-ir	2022
+nds	name_exact	Kirby Super Star Ultra	Kirby Super Star Ultra	2990	nintendo-ir	2022
+nds	name_exact	The Legend of Zelda - Spirit Tracks	The Legend of Zelda: Spirit Tracks	2960	nintendo-ir	2022
+nds	name_exact	Mario & Luigi - Partners in Time	Mario & Luigi: Partners in Time	1730	nintendo-ir	2022
+nds	name_exact	Chrono Trigger	Chrono Trigger	1500	square-enix-ir	2022
+gba	name_exact	Pokemon - Ruby Version	Pokemon Ruby	16220	nintendo-ir-pair	2024
+gba	name_exact	Pokemon - Sapphire Version	Pokemon Sapphire	16220	nintendo-ir-pair	2024
+gba	name_exact	Pokemon - FireRed Version	Pokemon FireRed	12000	nintendo-ir-pair	2024
+gba	name_exact	Pokemon - LeafGreen Version	Pokemon LeafGreen	12000	nintendo-ir-pair	2024
+gba	name_exact	Pokemon - Emerald Version	Pokemon Emerald	7060	nintendo-ir	2024
+gba	name_exact	Mario Kart - Super Circuit	Mario Kart: Super Circuit	5910	nintendo-ir	2022
+gba	name_exact	Super Mario Advance 2 - Super Mario World	Super Mario World: Super Mario Advance 2	5690	nintendo-ir	2022
+gba	name_exact	Super Mario Advance	Super Mario Advance	5570	nintendo-ir	2022
+gba	name_exact	Super Mario Advance 4 - Super Mario Bros. 3	Super Mario Advance 4: Super Mario Bros. 3	5430	nintendo-ir	2022
+gba	name_exact	Super Mario Advance 3 - Yoshi's Island	Yoshi's Island: Super Mario Advance 3	2830	nintendo-ir	2022
+gba	name_exact	The Legend of Zelda - A Link to the Past & Four Swords	The Legend of Zelda: A Link to the Past & Four Swords	2820	nintendo-ir	2022
+gba	name_exact	Wario Land 4	Wario Land 4	2200	nintendo-ir	2022
+gba	name_exact	Mario & Luigi - Superstar Saga	Mario & Luigi: Superstar Saga	2150	nintendo-ir	2022
+gba	name_exact	Kirby - Nightmare in Dream Land	Kirby: Nightmare in Dream Land	2100	nintendo-ir	2022
+gba	name_exact	Donkey Kong Country	Donkey Kong Country	1820	nintendo-ir	2022
+gba	name_exact	The Legend of Zelda - The Minish Cap	The Legend of Zelda: The Minish Cap	1760	nintendo-ir	2022
+gba	name_exact	Golden Sun	Golden Sun	1650	nintendo-ir	2022
+gba	name_exact	Final Fantasy Tactics Advance	Final Fantasy Tactics Advance	1620	square-enix-ir	2022
+gba	name_exact	Metroid Fusion	Metroid Fusion	1600	nintendo-ir	2022
+gba	name_exact	Kirby & The Amazing Mirror	Kirby & The Amazing Mirror	1470	nintendo-ir	2022
+gba	name_exact	Golden Sun - The Lost Age	Golden Sun: The Lost Age	1120	nintendo-ir	2022
+gba	name_exact	WarioWare, Inc. - Mega Microgame$!	WarioWare, Inc.: Mega Microgame$!	1100	nintendo-ir	2022
+gb	name_exact	Tetris	Tetris	35000	nintendo-ir	2022
+gb	name_exact	Pokemon - Red Version	Pokemon Red	31380	nintendo-ir-pair	2022
+gb	name_exact	Pokemon - Blue Version	Pokemon Blue	31380	nintendo-ir-pair	2022
+gb	name_exact	Super Mario Land	Super Mario Land	18140	nintendo-ir	2022
+gb	name_exact	Pokemon - Yellow Version - Special Pikachu Edition	Pokemon Yellow	14640	nintendo-ir	2022
+gb	name_exact	Super Mario Land 2 - 6 Golden Coins	Super Mario Land 2: 6 Golden Coins	11180	nintendo-ir	2022
+gb	name_exact	Dr. Mario	Dr. Mario	5340	nintendo-ir	2022
+gb	name_exact	Wario Land - Super Mario Land 3	Wario Land: Super Mario Land 3	5190	nintendo-ir	2022
+gb	name_exact	Kirby's Dream Land	Kirby's Dream Land	5130	nintendo-ir	2022
+gb	name_exact	Donkey Kong Land	Donkey Kong Land	3910	nintendo-ir	2022
+gb	name_exact	The Legend of Zelda - Link's Awakening	The Legend of Zelda: Link's Awakening	3830	nintendo-ir	2022
+gb	name_exact	Kirby's Dream Land 2	Kirby's Dream Land 2	2360	nintendo-ir	2022
+gb	name_exact	Metroid II - Return of Samus	Metroid II: Return of Samus	1720	nintendo-ir	2022
+gbc	name_exact	Pokemon - Gold Version	Pokemon Gold	23730	nintendo-ir-pair	2022
+gbc	name_exact	Pokemon - Silver Version	Pokemon Silver	23730	nintendo-ir-pair	2022
+gbc	name_exact	Pokemon - Crystal Version	Pokemon Crystal	6390	nintendo-ir	2022
+gbc	name_exact	Pokemon Pinball	Pokemon Pinball	5310	nintendo-ir	2022
+gbc	name_exact	Super Mario Bros. Deluxe	Super Mario Bros. Deluxe	5070	nintendo-ir	2022
+gbc	name_exact	Pokemon Trading Card Game	Pokemon Trading Card Game	3720	nintendo-ir	2022
+gbc	name_exact	The Legend of Zelda - Link's Awakening DX	The Legend of Zelda: Link's Awakening DX	2220	nintendo-ir	2022
+gbc	name_exact	Wario Land 3	Wario Land 3	2200	nintendo-ir	2022
+gbc	name_exact	The Legend of Zelda - Oracle of Seasons	The Legend of Zelda: Oracle of Seasons	1960	nintendo-ir	2022
+gbc	name_exact	The Legend of Zelda - Oracle of Ages	The Legend of Zelda: Oracle of Ages	1960	nintendo-ir	2022
+nes	name_exact	Super Mario Bros.	Super Mario Bros.	40240	nintendo-ir	2022
+nes	name_exact	Duck Hunt	Duck Hunt	28310	nintendo-ir	2022
+nes	name_exact	Super Mario Bros. 3	Super Mario Bros. 3	17280	nintendo-ir	2022
+nes	name_exact	Super Mario Bros. 2	Super Mario Bros. 2	7460	nintendo-ir	2022
+nes	name_exact	The Legend of Zelda	The Legend of Zelda	6510	nintendo-ir	2022
+nes	name_exact	Tetris	Tetris	5580	nintendo-ir	2022
+nes	name_exact	Dr. Mario	Dr. Mario	4850	nintendo-ir	2022
+nes	name_exact	Zelda II - The Adventure of Link	Zelda II: The Adventure of Link	4380	nintendo-ir	2022
+nes	name_exact	Excitebike	Excitebike	4160	nintendo-ir	2022
+nes	name_exact	Golf	Golf	4010	nintendo-ir	2022
+nes	name_exact	Baseball	Baseball	3200	nintendo-ir	2022
+nes	name_exact	Metroid	Metroid	2730	nintendo-ir	2022
+nes	name_exact	Kid Icarus	Kid Icarus	1760	nintendo-ir	2022
+nes	name_exact	Kirby's Adventure	Kirby's Adventure	1750	nintendo-ir	2022
+nes	name_exact	Ghosts'n Goblins	Ghosts 'n Goblins	1640	capcom-platinum	2024
+nes	name_exact	Mega Man 2	Mega Man 2	1510	capcom-platinum	2024
+nes	name_exact	Final Fantasy	Final Fantasy	1300	square-enix-ir	2022
+nes	name_exact	Castlevania	Castlevania	1200	konami-ir	2022
+nes	name_exact	Contra	Contra	1200	konami-ir	2022
+fds	name_exact	Super Mario Bros. 2	Super Mario Bros. 2 (FDS)	2650	nintendo-ir	2022
+fds	name_exact	Zelda no Densetsu - The Hyrule Fantasy	The Legend of Zelda (FDS)	1690	nintendo-ir	2022
+fds	name_exact	Link no Bouken - The Legend of Zelda 2	Zelda II: The Adventure of Link (FDS)	1610	nintendo-ir	2022
+fds	name_exact	Hikari Shinwa - Palthena no Kagami	Kid Icarus (FDS)	1090	nintendo-ir	2022
+fds	name_exact	Metroid	Metroid (FDS)	1040	nintendo-ir	2022
+fds	name_exact	Akumajou Dracula	Castlevania (FDS)	1000	konami-ir	2022
+snes	name_exact	Super Mario World	Super Mario World	20610	nintendo-ir	2022
+snes	name_exact	Super Mario All-Stars	Super Mario All-Stars	10550	nintendo-ir	2022
+snes	name_exact	Donkey Kong Country	Donkey Kong Country	9300	nintendo-ir	2022
+snes	name_exact	Super Mario Kart	Super Mario Kart	8760	nintendo-ir	2022
+snes	name_exact	Street Fighter II	Street Fighter II	6300	capcom-platinum	2024
+snes	name_exact	Donkey Kong Country 2 - Diddy's Kong Quest	Donkey Kong Country 2: Diddy's Kong Quest	5150	nintendo-ir	2022
+snes	name_exact	The Legend of Zelda - A Link to the Past	The Legend of Zelda: A Link to the Past	4610	nintendo-ir	2022
+snes	name_exact	Super Mario World 2 - Yoshi's Island	Super Mario World 2: Yoshi's Island	4120	nintendo-ir	2022
+snes	name_exact	Street Fighter II Turbo	Street Fighter II Turbo	4100	capcom-platinum	2024
+snes	name_exact	Donkey Kong Country 3 - Dixie Kong's Double Trouble!	Donkey Kong Country 3	3510	nintendo-ir	2022
+snes	name_exact	Final Fantasy III	Final Fantasy VI	3420	square-enix-ir	2022
+snes	name_exact	Star Fox	Star Fox	2990	nintendo-ir	2022
+snes	name_exact	F-Zero	F-Zero	2850	nintendo-ir	2022
+snes	name_exact	Chrono Trigger	Chrono Trigger	2360	square-enix-ir	2022
+snes	name_exact	Super Mario RPG - Legend of the Seven Stars	Super Mario RPG	2140	nintendo-ir	2022
+snes	name_exact	Super Street Fighter II	Super Street Fighter II	2000	capcom-platinum	2024
+snes	name_exact	Secret of Mana	Secret of Mana	1830	square-enix-ir	2022
+snes	name_exact	Super Metroid	Super Metroid	1420	nintendo-ir	2022
+snes	name_exact	Mega Man X	Mega Man X	1160	capcom-platinum	2024
+md	name_exact	Sonic The Hedgehog	Sonic the Hedgehog	15000	sega-ir	2022
+md	name_exact	Sonic The Hedgehog 2	Sonic the Hedgehog 2	6000	sega-ir	2022
+md	name_exact	Aladdin	Aladdin	4000	sega-ir	2022
+md	name_exact	Streets of Rage	Streets of Rage	2600	sega-ir	2022
+md	name_exact	NBA Jam	NBA Jam	1930	sega-ir	2022
+md	name_exact	Sonic & Knuckles	Sonic & Knuckles	1800	sega-ir	2022
+md	name_exact	Mortal Kombat II	Mortal Kombat II	1780	sega-ir	2022
+md	name_exact	Sonic The Hedgehog 3	Sonic the Hedgehog 3	1760	sega-ir	2022
+md	name_exact	Street Fighter II' - Special Champion Edition	Street Fighter II': Special Champion Edition	1650	capcom-platinum	2024
+md	name_exact	Mortal Kombat	Mortal Kombat	1500	sega-ir	2022
+md	name_exact	Ecco the Dolphin	Ecco the Dolphin	1200	sega-ir	2022
+md	name_exact	Sonic Spinball	Sonic Spinball	1000	sega-ir	2022
+sms	name_exact	Alex Kidd in Miracle World	Alex Kidd in Miracle World	1000	sega-ir	2022
+sms	name_exact	Sonic The Hedgehog	Sonic the Hedgehog	1000	sega-ir	2022
+gg	name_exact	Sonic The Hedgehog	Sonic the Hedgehog	1000	sega-ir	2022
+gg	name_exact	Columns	Columns	1000	sega-ir	2022
+psx	name_exact	Gran Turismo	Gran Turismo	10850	sony-ir	2022
+psx	name_exact	Final Fantasy VII	Final Fantasy VII	10020	square-enix-ir	2022
+psx	name_exact	Gran Turismo 2	Gran Turismo 2	9370	sony-ir	2022
+psx	name_exact	Final Fantasy VIII	Final Fantasy VIII	8600	square-enix-ir	2022
+psx	name_exact	Tekken 3	Tekken 3	8360	bandai-namco-ir	2022
+psx	name_exact	Crash Bandicoot 2 - Cortex Strikes Back	Crash Bandicoot 2: Cortex Strikes Back	7580	sony-ir	2022
+psx	name_exact	Crash Bandicoot - Warped	Crash Bandicoot: Warped	7130	sony-ir	2022
+psx	name_exact	Crash Bandicoot	Crash Bandicoot	6820	sony-ir	2022
+psx	name_exact	Metal Gear Solid	Metal Gear Solid	6000	konami-ir	2022
+psx	name_exact	Tekken 2	Tekken 2	5700	bandai-namco-ir	2022
+psx	name_exact	Final Fantasy IX	Final Fantasy IX	5500	square-enix-ir	2022
+psx	name_exact	Resident Evil 2	Resident Evil 2	4960	capcom-platinum	2024
+psx	name_exact	Spyro the Dragon	Spyro the Dragon	4830	sony-ir	2022
+psx	name_exact	Resident Evil 3 - Nemesis	Resident Evil 3: Nemesis	3500	capcom-platinum	2024
+psx	name_exact	Spyro 2 - Ripto's Rage!	Spyro 2: Ripto's Rage!	3450	sony-ir	2022
+psx	name_exact	Spyro - Year of the Dragon	Spyro: Year of the Dragon	3280	sony-ir	2022
+psx	name_exact	Resident Evil	Resident Evil	2750	capcom-platinum	2024
+psx	name_exact	Dino Crisis	Dino Crisis	2400	capcom-platinum	2024
+psx	name_exact	Final Fantasy Tactics	Final Fantasy Tactics	2400	square-enix-ir	2022
+psx	name_exact	Silent Hill	Silent Hill	2000	konami-ir	2022
+psx	name_exact	Chrono Cross	Chrono Cross	1500	square-enix-ir	2022
+psx	name_exact	Castlevania - Symphony of the Night	Castlevania: Symphony of the Night	1270	konami-ir	2022
+n64	name_exact	Super Mario 64	Super Mario 64	11910	nintendo-ir	2022
+n64	name_exact	Mario Kart 64	Mario Kart 64	9870	nintendo-ir	2022
+n64	name_exact	GoldenEye 007	GoldenEye 007	8090	nintendo-ir	2022
+n64	name_exact	The Legend of Zelda - Ocarina of Time	The Legend of Zelda: Ocarina of Time	7600	nintendo-ir	2022
+n64	name_exact	Super Smash Bros.	Super Smash Bros.	5550	nintendo-ir	2022
+n64	name_exact	Pokemon Stadium	Pokemon Stadium	5460	nintendo-ir	2022
+n64	name_exact	Donkey Kong 64	Donkey Kong 64	5270	nintendo-ir	2022
+n64	name_exact	Diddy Kong Racing	Diddy Kong Racing	4880	nintendo-ir	2022
+n64	name_exact	Star Fox 64	Star Fox 64	4000	nintendo-ir	2022
+n64	name_exact	Banjo-Kazooie	Banjo-Kazooie	3650	nintendo-ir	2022
+n64	name_exact	Pokemon Snap	Pokemon Snap	3630	nintendo-ir	2022
+n64	name_exact	The Legend of Zelda - Majora's Mask	The Legend of Zelda: Majora's Mask	3360	nintendo-ir	2022
+n64	name_exact	Wave Race 64 - Kawasaki Jet Ski	Wave Race 64	2940	nintendo-ir	2022
+n64	name_exact	Yoshi's Story	Yoshi's Story	2850	nintendo-ir	2022
+n64	name_exact	Mario Party	Mario Party	2700	nintendo-ir	2022
+n64	name_exact	Mario Party 2	Mario Party 2	2480	nintendo-ir	2022
+n64	name_exact	Mario Tennis	Mario Tennis	2320	nintendo-ir	2022
+n64	name_exact	Kirby 64 - The Crystal Shards	Kirby 64: The Crystal Shards	1770	nintendo-ir	2022
+n64	name_exact	Paper Mario	Paper Mario	1370	nintendo-ir	2022
+n64	name_exact	F-Zero X	F-Zero X	1100	nintendo-ir	2022
+a2600	name_exact	Pac-Man	Pac-Man	7700	atari-ir	2022
+a2600	name_exact	Space Invaders	Space Invaders	6250	atari-ir	2022
+a2600	name_prefix	Pitfall! - Pitfall Harry	Pitfall!	4000	activision-ir	2022
+a2600	name_exact	Donkey Kong	Donkey Kong	4000	atari-ir	2022
+a2600	name_exact	Frogger	Frogger	4000	atari-ir	2022
+a2600	name_exact	Asteroids	Asteroids	3800	atari-ir	2022
+a2600	name_exact	Missile Command	Missile Command	2500	atari-ir	2022
+a2600	name_exact	Demon Attack	Demon Attack	2000	atari-ir	2022
+a2600	name_exact	E.T. the Extra-Terrestrial	E.T. the Extra-Terrestrial	1500	atari-ir	2022
+a2600	name_exact	River Raid	River Raid	1000	activision-ir	2022
+a2600	name_exact	Ms. Pac-Man	Ms. Pac-Man	1000	atari-ir	2022
+a2600	name_exact	Centipede	Centipede	1000	atari-ir	2022

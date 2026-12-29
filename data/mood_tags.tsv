@@ -1,0 +1,181 @@
+platform	match_kind	match_value	moods	blurb
+3ds	stem3	AMK	speed|co_op_party|quick_burst	3D kart racer introducing hang-gliders and underwater tracks.
+3ds	stem3	EGD	cozy|creative|portable_gem	Town life sim where you serve as mayor in real time.
+3ds	stem3	EAA	cozy|creative|portable_gem	Expanded mayor life sim with campsite and amiibo support.
+3ds	stem3	ARE	quick_burst|portable_gem	Tight 3D platformer blending classic courses with depth tricks.
+3ds	stem3	AXC	co_op_party|high_skill|quick_burst	Portable crossover fighter with local and online arenas.
+3ds	stem3	AGG	spooky|explore|portable_gem	Ghost-hunting puzzle adventure across five haunted mansions.
+3ds	stem3	AQE	epic_story|explore|retro_icon	Remastered 3D Hyrule quest with updated visuals and controls.
+3ds	stem3	BZL	explore|epic_story|portable_gem	Top-down Hyrule adventure with wall-merging puzzle mechanics.
+3ds	stem3	AJR	spooky|epic_story|explore	Three-day time-loop adventure to save Termina from doom.
+3ds	stem3	AFE	tactics|epic_story|portable_gem	Turn-based tactical RPG with pair-up combat and deep cast.
+3ds	stem3	BFG	high_skill|co_op_party	Co-op action hunting RPG featuring aerial mounting combat.
+3ds	stem3	BXX	high_skill|co_op_party	Action hunting RPG adding four distinct combat styles.
+3ds	stem3	AT3	cozy|quick_burst|portable_gem	Side-scrolling platformer with customizable Robobot mech armor.
+3ds	stem3	BAL	cozy|quick_burst	Colorful side-scroller with multi-plane stage transitions.
+3ds	stem3	AYT	high_skill|quick_burst	Challenging jungle platformer tuned for handheld play.
+3ds	stem3	AJH	creative|quick_burst	Build and play custom 2D Mario courses on the go.
+3ds	stem3	AKD	high_skill|speed|portable_gem	Fast rail-shooter and arena action with intensity scaling.
+3ds	stem3	BTR	epic_story|tactics|portable_gem	Classic turn-based RPG with risk-reward Brave and Default turns.
+3ds	stem3	CAF	epic_story|explore	Expansive open-world RPG tailored exclusively for New 3DS.
+3ds	stem3	A9A	explore|high_skill|portable_gem	Reimagined SR388 Metroid expedition with melee counter combat.
+3ds	stem3	ABR	spooky|high_skill	Episodic survival horror set aboard an abandoned cruise ship.
+3ds	stem3	AKS	high_skill|retro_icon|portable_gem	8-bit inspired action platformer with tight shovel combat.
+3ds	stem3	BRB	epic_story|tactics|portable_gem	Time-hopping grid-combat RPG with branching timelines.
+3ds	stem3	BPJ	quick_burst|cozy|creative	Compilation of over 100 quirky one-button rhythm minigames.
+3ds	stem3	AWX	quick_burst|creative	300 rapid-fire microgames spanning buttons, touch, and gyro.
+3ds	stem3	ANR	speed|quick_burst|retro_icon	3D remake of the branching space rail-shooter classic.
+3ds	stem3	EC6	cozy|creative	Quirky island life sandbox starring customizable Mii casts.
+3ds	stem3	EDH	cozy|creative	Relaxed interior and garden design spin-off for Animal Crossing.
+nds	name_exact	New Super Mario Bros.	quick_burst|retro_icon	Revived 2D Mario platforming with Mega Mushroom stages.
+nds	name_exact	Mario Kart DS	speed|co_op_party|quick_burst	Handheld kart racer with mission mode and drift boosting.
+nds	name_exact	Animal Crossing - Wild World	cozy|creative|portable_gem	Portable village life sim with real-time seasons and visits.
+nds	name_exact	Chrono Trigger	epic_story|retro_icon	Time-traveling RPG classic with dual-screen menu layout.
+nds	name_exact	Dragon Quest IX - Sentinels of the Starry Skies	epic_story|co_op_party|explore	Customizable party RPG with local co-op and treasure grottos.
+nds	name_exact	Professor Layton and the Curious Village	cozy|explore|portable_gem	Mystery adventure driven by over 130 illustrated logic puzzles.
+nds	name_exact	Mario & Luigi - Bowser's Inside Story	epic_story|cozy|portable_gem	Timed-hit comedy RPG switching between Mario and Bowser.
+nds	name_exact	Kirby Super Star Ultra	cozy|quick_burst	Expanded multi-mode Kirby anthology with touch subgames.
+nds	name_exact	Castlevania - Order of Ecclesia	explore|high_skill|spooky	Glyph-powered action exploration across Dracula's domain.
+nds	name_exact	Castlevania - Dawn of Sorrow	explore|spooky|portable_gem	Soul-collecting gothic castle exploration with touch seals.
+nds	name_exact	The World Ends with You	epic_story|high_skill|portable_gem	Stylish Shibuya action RPG with dual-screen combat.
+nds	name_exact	Ghost Trick - Phantom Detective	spooky|epic_story|portable_gem	Clever Rube-Goldberg mystery using ghostly object possession.
+nds	name_exact	Advance Wars - Dual Strike	tactics|portable_gem	Deep turn-based military strategy across two battlefronts.
+nds	name_exact	Radiant Historia	epic_story|tactics|portable_gem	Grid-based RPG built around shifting two parallel timelines.
+nds	name_exact	Hotel Dusk - Room 215	cozy|spooky|portable_gem	Book-style noir detective mystery with hand-sketched visuals.
+nds	name_exact	Rhythm Heaven	quick_burst|creative|portable_gem	Flick-based musical microgames built around pure audio cues.
+dsi	name_exact	Cave Story	explore|high_skill|portable_gem	Acclaimed indie run-and-gun adventure packed with secrets.
+dsi	name_exact	Shantae - Risky's Revenge	explore|portable_gem	Shape-shifting platform adventure built for DSiWare.
+dsi	name_exact	Antipole	quick_burst|high_skill|portable_gem	Gravity-flipping pixel action platformer with tight timing.
+dsi	name_exact	Art Style - Pictobits	quick_burst|cozy|portable_gem	Chiptune color-matching puzzle assembling classic NES sprites.
+gba	name_exact	Pokemon - Emerald Version	explore|epic_story|portable_gem	Definitive Hoenn adventure adding the Battle Frontier.
+gba	name_exact	Metroid Fusion	explore|spooky|high_skill	Tense sci-fi mission aboard a parasite-overrun space station.
+gba	name_exact	Metroid - Zero Mission	explore|speed|portable_gem	Remake of Samus's first mission with stealth finale chapter.
+gba	name_exact	The Legend of Zelda - The Minish Cap	explore|cozy|portable_gem	Shrink to microscopic scale to uncover Hyrule's hidden realms.
+gba	name_exact	Golden Sun	epic_story|explore|portable_gem	Elemental Djinn RPG with puzzle dungeons and lush pixel art.
+gba	name_exact	Golden Sun - The Lost Age	epic_story|explore|portable_gem	Seafaring RPG sequel continuing the quest across Weyard.
+gba	name_exact	Advance Wars	tactics|portable_gem	Crisp turn-based tactical warfare with CO power abilities.
+gba	name_exact	Advance Wars 2 - Black Hole Rising	tactics|portable_gem	Refined turn-based strategy campaign with new unit types.
+gba	name_exact	Fire Emblem	tactics|epic_story|portable_gem	Character-driven tactical RPG with permadeath stakes.
+gba	name_exact	Castlevania - Aria of Sorrow	explore|spooky|portable_gem	Futuristic Dracula's castle with absorbable monster souls.
+gba	name_exact	Final Fantasy Tactics Advance	tactics|epic_story|portable_gem	Isometric job-system strategy RPG set in magical Ivalice.
+gba	name_exact	Wario Land 4	quick_burst|explore|portable_gem	Treasure-hunting platformer with timed escape sprints.
+gba	name_exact	WarioWare, Inc. - Mega Microgame$!	quick_burst|creative|portable_gem	Five-second microgame frenzy that launched a Nintendo staple.
+gba	name_exact	Mario & Luigi - Superstar Saga	epic_story|cozy|portable_gem	Expressive Beanbean Kingdom RPG with timing-based bros moves.
+gba	name_exact	Mario Kart - Super Circuit	speed|co_op_party|quick_burst	Mode-7 style portable kart racing with 40 tracks total.
+gb	name_exact	Tetris	quick_burst|retro_icon	Timeless falling-block puzzler that defined portable gaming.
+gb	name_exact	Pokemon - Red Version	explore|epic_story|retro_icon	Original Kanto monster-catching RPG phenomenon.
+gb	name_exact	The Legend of Zelda - Link's Awakening	explore|epic_story|portable_gem	Dreamlike island adventure packed with clever dungeon puzzles.
+gb	name_exact	Super Mario Land 2 - 6 Golden Coins	quick_burst|explore|retro_icon	Creative portable platformer introducing Wario as rival.
+gb	name_exact	Kirby's Dream Land	cozy|quick_burst|retro_icon	Breezy monochrome platformer introducing Kirby's inhale skills.
+gb	name_exact	Metroid II - Return of Samus	explore|spooky|retro_icon	Atmospheric subterranean hunt across alien SR388 caverns.
+gb	name_exact	Donkey Kong	quick_burst|high_skill|portable_gem	Expands the arcade classic into 101 acrobatic puzzle stages.
+gbc	name_exact	Pokemon - Gold Version	explore|epic_story|retro_icon	Johto and Kanto RPG adventure with real-time day-night clock.
+gbc	name_exact	Pokemon - Crystal Version	explore|epic_story|portable_gem	Enhanced Johto adventure with animated sprites and Battle Tower.
+gbc	name_exact	The Legend of Zelda - Link's Awakening DX	explore|epic_story|portable_gem	Full-color Koholint Island quest with bonus Color Dungeon.
+gbc	name_exact	The Legend of Zelda - Oracle of Seasons	explore|epic_story|portable_gem	Action-adventure where shifting seasons reshapes the overworld.
+gbc	name_exact	The Legend of Zelda - Oracle of Ages	explore|epic_story|portable_gem	Time-traveling Zelda puzzle adventure linked with Seasons.
+gbc	name_exact	Wario Land 3	explore|cozy|portable_gem	Puzzle-platformer turning enemy attacks into useful powers.
+gbc	name_exact	Metal Gear Solid	high_skill|spooky|portable_gem	Top-down stealth infiltration crafted exclusively for GBC.
+nes	name_exact	Super Mario Bros.	quick_burst|retro_icon	Landmark side-scrolling platformer that shaped console gaming.
+nes	name_exact	Super Mario Bros. 3	quick_burst|explore|retro_icon	Power-up rich platforming epic with eight themed worlds.
+nes	name_exact	The Legend of Zelda	explore|retro_icon	Open-ended fantasy quest introducing battery-backed saves.
+nes	name_exact	Metroid	explore|spooky|retro_icon	Non-linear sci-fi cavern exploration with power-up gating.
+nes	name_exact	Mega Man 2	high_skill|quick_burst|retro_icon	Precision run-and-gun action with eight iconic Robot Masters.
+nes	name_exact	Castlevania	high_skill|spooky|retro_icon	Whip-cracking gothic action through Dracula's monster castle.
+nes	name_exact	Contra	high_skill|co_op_party|retro_icon	Co-op run-and-gun shooter famed for tight arcade pacing.
+nes	name_exact	Kirby's Adventure	cozy|quick_burst|retro_icon	Vibrant late-NES platformer introducing copy abilities.
+fds	name_exact	Super Mario Bros. 2	high_skill|retro_icon	Demanding Japan-first FDS Mario sequel with poison mushrooms.
+fds	name_exact	Zelda no Densetsu - The Hyrule Fantasy	explore|retro_icon	Original Disk System release of Hyrule's fantasy quest.
+fds	name_exact	Metroid	explore|spooky|retro_icon	Disk System debut of Samus Aran's Zebes mission.
+snes	name_exact	Super Mario World	quick_burst|explore|retro_icon	Secret-filled 16-bit platformer debuting Yoshi and cape flight.
+snes	name_exact	The Legend of Zelda - A Link to the Past	explore|epic_story|retro_icon	Dual-world Light and Dark Hyrule action-adventure benchmark.
+snes	name_exact	Super Metroid	explore|spooky|retro_icon	Atmospheric Planet Zebes exploration masterpiece.
+snes	name_exact	Chrono Trigger	epic_story|retro_icon	Seamless time-travel RPG with combo techs and many endings.
+snes	name_exact	Final Fantasy III	epic_story|retro_icon	Ensemble steampunk fantasy RPG known globally as FFVI.
+snes	name_exact	Donkey Kong Country 2 - Diddy's Kong Quest	high_skill|quick_burst|retro_icon	Tightly designed pirate-island platformer with rich soundtrack.
+snes	name_exact	Super Mario World 2 - Yoshi's Island	cozy|explore|retro_icon	Hand-drawn crayon platformer escorting Baby Mario safely home.
+snes	name_exact	Super Mario Kart	speed|co_op_party|retro_icon	Mode-7 split-screen racer that pioneered the kart genre.
+snes	name_exact	F-Zero	speed|high_skill|retro_icon	High-velocity futuristic hovercraft racer built on Mode-7.
+snes	name_exact	Mega Man X	high_skill|speed|retro_icon	Wall-jumping, dash-boosted evolution of classic Mega Man.
+snes	name_exact	EarthBound	cozy|epic_story|portable_gem	Offbeat modern-day RPG brimming with humor and heart.
+snes	name_exact	Super Mario RPG - Legend of the Seven Stars	epic_story|cozy	Isometric timed-hit Mario RPG co-developed with Square.
+snes	name_exact	Secret of Mana	epic_story|co_op_party	Real-time action RPG supporting simultaneous local co-op.
+md	name_exact	Sonic The Hedgehog	speed|retro_icon	High-speed 16-bit mascot platformer through Green Hill Zone.
+md	name_exact	Sonic The Hedgehog 2	speed|co_op_party|retro_icon	Faster Sonic sequel introducing Tails and the Spin Dash.
+md	name_exact	Sonic The Hedgehog 3	speed|explore|retro_icon	Expanded Angel Island platformer with elemental shields.
+md	name_exact	Streets of Rage 2	co_op_party|high_skill|retro_icon	Co-op street brawler hailed for punchy combat and synth music.
+md	name_exact	Gunstar Heroes	high_skill|co_op_party	Explosive run-and-gun shooter with mix-and-match weapon combos.
+md	name_exact	Phantasy Star IV	epic_story|retro_icon	Comic-paneled sci-fi RPG concluding the Algo star system saga.
+md	name_exact	Shining Force II	tactics|epic_story	Charming turn-based fantasy strategy RPG with town exploration.
+md	name_exact	Castlevania - Bloodlines	high_skill|spooky	Globe-trotting 16-bit Castlevania with two playable heroes.
+sms	name_exact	Alex Kidd in Miracle World	quick_burst|retro_icon	8-bit Sega mascot platformer mixing vehicle stages and bosses.
+sms	name_exact	Phantasy Star	epic_story|explore|retro_icon	Pioneering 8-bit sci-fi RPG with smooth 3D dungeon corridors.
+sms	name_exact	Wonder Boy III - The Dragon's Trap	explore|portable_gem	Shift between five cursed beasts to explore a connected world.
+sms	name_exact	Sonic The Hedgehog	speed|quick_burst	Distinct 8-bit Sonic adventure with original Bridge and Jungle.
+gg	name_exact	Sonic The Hedgehog	speed|quick_burst|portable_gem	Color handheld Sonic platformer crafted for Game Gear screens.
+gg	name_exact	Shining Force - The Sword of Hajya	tactics|portable_gem	Portable tactical RPG battles streamlined for handheld sessions.
+gg	name_exact	GG Aleste	high_skill|quick_burst|portable_gem	Silky vertical shoot-'em-up tailored for Game Gear hardware.
+pce	name_exact	Blazing Lazers	high_skill|speed|retro_icon	Compile vertical space shooter packed with weapon upgrades.
+pce	name_exact	R-Type	high_skill|retro_icon	Precision horizontal shooter built around the Force pod shield.
+pce	name_exact	Bonk's Adventure	cozy|quick_burst|retro_icon	Prehistoric head-butting platformer starring TurboGrafx mascot.
+pce	name_exact	Soldier Blade	high_skill|quick_burst	Fast-paced caravan shooter with crisp 16-bit parallax visuals.
+psx	name_exact	Final Fantasy VII	epic_story|retro_icon	Landmark 3D cyberpunk-fantasy RPG with Materia customization.
+psx	name_exact	Metal Gear Solid	epic_story|high_skill|retro_icon	Cinematic tactical stealth infiltration on Shadow Moses Island.
+psx	name_exact	Castlevania - Symphony of the Night	explore|spooky|retro_icon	Gothic non-linear action RPG that defined modern Metroidvanias.
+psx	name_exact	Gran Turismo	speed|retro_icon	Authentic 3D racing simulator with deep tuning and licenses.
+psx	name_exact	Tekken 3	high_skill|co_op_party|retro_icon	Fluid 3D arcade fighter famed for sidestepping and rich modes.
+psx	name_exact	Final Fantasy Tactics	tactics|epic_story|retro_icon	Deep political tactical RPG with flexible 20-job progression.
+psx	name_exact	Resident Evil 2	spooky|high_skill|retro_icon	Dual-scenario survival horror inside Raccoon City's precinct.
+psx	name_exact	Silent Hill	spooky|explore|retro_icon	Fog-shrouded psychological horror mystery with haunting audio.
+psx	name_exact	Crash Bandicoot - Warped	quick_burst|speed	Time-hopping 3D corridor platformer with vehicle levels.
+psx	name_exact	Spyro the Dragon	cozy|explore	Breezy 3D collectathon soaring across vibrant dragon realms.
+psx	name_exact	Chrono Cross	epic_story|explore	Parallel-world RPG featuring 45 recruitable party members.
+fbneo	key	mslug	high_skill|co_op_party|retro_icon	Hand-animated arcade run-and-gun action with tank combat.
+fbneo	key	sf2ce	high_skill|co_op_party|retro_icon	Balanced arcade fighter classic with playable boss roster.
+fbneo	key	sfiii3	high_skill|co_op_party|retro_icon	Technical 2D fighter famed for its split-second parry system.
+fbneo	key	ddonpach	high_skill|quick_burst	Intense Cave bullet-hell vertical shooter with chaining combos.
+fbneo	key	pbobble	cozy|quick_burst|co_op_party	Addictive color-matching bubble shooter for solo or versus play.
+fbneo	key	galaga	quick_burst|retro_icon	Iconic fixed-screen space shooter with dual-fighter rescues.
+fbneo	key	pacman	quick_burst|retro_icon	Timeless arcade maze chase starring four distinct ghosts.
+fbneo	key	tgm2p	high_skill|quick_burst	Lightning-fast arcade Tetris challenge built for masters.
+vb	name_exact	Virtual Boy Wario Land	explore|portable_gem	Multi-plane stereoscopic Wario platformer with hidden keys.
+vb	name_exact	Jack Bros.	spooky|quick_burst|portable_gem	Top-down Atlus maze action starring Jack Frost and friends.
+vb	name_exact	Red Alarm	speed|high_skill	Wireframe 3D tunnel shooter showcasing depth perception.
+ngp	name_exact	King of Fighters R-1 - Pocket Fighting Series	high_skill|quick_burst	Chibi-styled portable SNK team fighter with crisp controls.
+ngp	name_exact	Samurai Shodown! - Pocket Fighting Series	high_skill|quick_burst	Weapon-based handheld duel fighter with monochrome sprites.
+ngpc	name_exact	SNK vs. Capcom - The Match of the Millennium	high_skill|portable_gem	Acclaimed portable crossover fighter packed with minigames.
+ngpc	name_exact	Faselei!	tactics|portable_gem	Chip-programmed mecha strategy RPG exclusive to NGPC.
+ngpc	name_exact	Metal Slug - 1st Mission	quick_burst|high_skill|portable_gem	Branching portable run-and-gun campaign with vehicle stages.
+ngpc	name_exact	Sonic The Hedgehog - Pocket Adventure	speed|quick_burst|portable_gem	Custom handheld Sonic platformer blending classic 16-bit zones.
+ws	name_exact	Kaze no Klonoa - Moonlight Museum	cozy|explore|portable_gem	Clever puzzle-platformer set inside painted monochrome worlds.
+ws	name_exact	GunPey	quick_burst|portable_gem	Line-connecting puzzle classic designed by Gunpei Yokoi's team.
+wsc	name_exact	Judgement Silversword - Rebirth Edition	high_skill|quick_burst|portable_gem	Acclaimed bullet-hell shooter pushing WonderSwan Color limits.
+wsc	name_exact	Final Fantasy IV	epic_story|portable_gem	Enhanced portable edition of the classic ATB fantasy epic.
+a2600	name_exact	Pitfall! - Pitfall Harry's Jungle Adventure	quick_burst|retro_icon	Jungle vine-swinging adventure that pioneered side-scrolling.
+a2600	name_exact	River Raid	quick_burst|speed|retro_icon	Fuel-managing vertical river shooter with procedural bridges.
+a2600	name_exact	Yars' Revenge	quick_burst|retro_icon	Surreal abstract arcade shooter crafted specifically for 2600.
+a7800	name_exact	Galaga	quick_burst|retro_icon	Faithful 7800 arcade space shooter with crisp sprite scaling.
+a7800	name_exact	Ms. Pac-Man	quick_burst|retro_icon	Polished multi-maze arcade conversion for Atari 7800.
+a7800	name_exact	Robotron - 2084	high_skill|quick_burst	Frantic twin-wave arena shooter with nonstop horde action.
+lynx	name_exact	California Games	quick_burst|cozy	Multi-event surf, BMX, and skate showcase for Atari Lynx.
+lynx	name_exact	Crystal Mines II	explore|quick_burst|portable_gem	Subterranean boulder-dodging puzzle adventure with 150 stages.
+lynx	name_exact	Chip's Challenge	cozy|quick_burst|portable_gem	Clever top-down tile puzzle challenge with keys and hazards.
+32x	name_exact	Knuckles' Chaotix	speed|explore	Tethered rubber-band physics platformer starring Knuckles.
+32x	name_exact	Virtua Racing Deluxe	speed|retro_icon	Flat-shaded polygon arcade racer running smoothly on 32X.
+32x	name_exact	After Burner Complete	speed|high_skill	Super-scaler jet combat faithfully converted for 32X.
+32x	name_exact	Kolibri	cozy|explore	Atmospheric hummingbird shooter by the Ecco the Dolphin team.
+32x	name_exact	Star Wars Arcade	speed|high_skill	Polygon trench-run dogfights from the arcade cabinet.
+sg1000	name_exact	Girl's Garden	cozy|quick_burst|retro_icon	Early Sega maze action co-created by Yuji Naka.
+sg1000	name_exact	Lode Runner	quick_burst|high_skill|retro_icon	Ladder-climbing gold heist puzzler with trap-digging strategy.
+sg1000	name_exact	Monaco GP	speed|quick_burst|retro_icon	Top-down arcade street racer from Sega's first console.
+sg1000	name_exact	Doki Doki Penguin Land	cozy|quick_burst	Guide a fragile egg safely downward through icy block puzzles.
+n64	name_exact	Super Mario 64	explore|retro_icon	Revolutionary 3D sandbox platformer inside Peach's Castle.
+n64	name_exact	The Legend of Zelda - Ocarina of Time	epic_story|explore|retro_icon	Pioneering 3D Hyrule adventure introducing Z-targeting combat.
+n64	name_exact	The Legend of Zelda - Majora's Mask	spooky|epic_story|explore	Moody three-day mask-transforming adventure in Termina.
+n64	name_exact	Mario Kart 64	speed|co_op_party|retro_icon	Four-player 3D kart racing and Battle Mode party staple.
+n64	name_exact	GoldenEye 007	co_op_party|high_skill|retro_icon	Mission-based spy shooter famed for 4-player split-screen.
+n64	name_exact	Star Fox 64	speed|high_skill|retro_icon	Branching space rail-shooter with iconic squad dogfights.
+n64	name_exact	Banjo-Kazooie	cozy|explore|retro_icon	Witty 3D duo collectathon packed with transformations.
+n64	name_exact	Paper Mario	cozy|epic_story	Storybook-styled Mario RPG with interactive action commands.
+n64	name_exact	F-Zero X	speed|high_skill	60fps futuristic anti-gravity racing with 30 machines on track.
+n64	name_exact	Super Smash Bros.	co_op_party|quick_burst|retro_icon	Four-player Nintendo crossover brawler that began the series.
