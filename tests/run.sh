@@ -33,7 +33,7 @@ fi
 
 # --- Unit, integration, determinism, malformed-input, fake-out, and hygiene tests ----------------
 
-for suite in test_shards.py test_collections.py test_index.py test_hygiene.py; do
+for suite in test_prepare_3dsdb.py test_shards.py test_collections.py test_index.py test_hygiene.py; do
   run_step "python3 -I -B tests/$suite" python3 -I -B "$root/tests/$suite"
 done
 

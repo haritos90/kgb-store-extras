@@ -1,0 +1,315 @@
+name: Update store extras
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Sign and publish updated store artifacts to main
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-store-extras
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Log tool versions
+        run: |
+          python3 --version
+          git --version
+          curl --version | head -n 1
+          unzip -v | head -n 1
+          openssl version
+      - name: Fetch upstream catalogs and databases
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/upstream"
+          rm -rf "$work"
+          mkdir -p "$work/gametdb"
+
+          # 1. haritos90/3ds-games-info (games.tsv verified against its signed SHA-256).
+          GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --single-branch \
+            https://github.com/haritos90/3ds-games-info.git "$work/3ds-games-info"
+          test -s "$work/3ds-games-info/games.tsv"
+          openssl pkeyutl -verify -pubin -inkey "$work/3ds-games-info/table.pub" -rawin \
+            -in "$work/3ds-games-info/games.sha256" -sigfile "$work/3ds-games-info/games.sha256.sig"
+          expected_3ds_sha=$(head -n 1 "$work/3ds-games-info/games.sha256")
+          actual_3ds_sha=$(openssl dgst -sha256 -r "$work/3ds-games-info/games.tsv" | cut -d ' ' -f 1)
+          test "$actual_3ds_sha" = "$expected_3ds_sha"
+
+          # 2. haritos90/retro-games-info (tables/nds.tsv, tables/dsi.tsv, and tables/*.tsv).
+          GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
+            https://github.com/haritos90/retro-games-info.git "$work/retro-games-info"
+          git -C "$work/retro-games-info" sparse-checkout set --no-cone \
+            '/table.pub' '/tables/index.tsv' '/tables/index.tsv.sig' '/tables/*.tsv'
+          git -C "$work/retro-games-info" checkout --quiet HEAD
+          test -s "$work/retro-games-info/tables/nds.tsv"
+          test -s "$work/retro-games-info/tables/dsi.tsv"
+          openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
+            -in "$work/retro-games-info/tables/index.tsv" -sigfile "$work/retro-games-info/tables/index.tsv.sig"
+          for tbl in nds dsi; do
+            expected_tbl_sha=$(awk -F '\t' -v k="$tbl" '$1 == k { print $3; exit }' "$work/retro-games-info/tables/index.tsv")
+            test -n "$expected_tbl_sha"
+            actual_tbl_sha=$(openssl dgst -sha256 -r "$work/retro-games-info/tables/$tbl.tsv" | cut -d ' ' -f 1)
+            test "$actual_tbl_sha" = "$expected_tbl_sha"
+          done
+
+          # 3. ghost-land/3dsdb (blobless sparse meta.json checkout + tree scan for screenshots, zero image downloads).
+          GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
+            https://github.com/ghost-land/3dsdb.git "$work/3dsdb"
+          dsdb_commit=$(git -C "$work/3dsdb" rev-parse HEAD)
+          printf '%s\n' "$dsdb_commit" | grep -Eq '^[0-9a-f]{40}$'
+          printf '%s\n' "$dsdb_commit" > "$work/3dsdb.commit"
+          git -C "$work/3dsdb" -c core.quotepath=false ls-tree -r --name-only HEAD -- db/3ds > "$work/3dsdb-tree.txt"
+          test -s "$work/3dsdb-tree.txt"
+          git -C "$work/3dsdb" sparse-checkout set --no-cone \
+            '/db/3ds/base/*/meta.json' \
+            '/db/3ds/digital-demos/*/meta.json' \
+            '/db/3ds/dsiware/*/meta.json' \
+            '/db/3ds/kiosk-demos/*/meta.json' \
+            '/db/3ds/region-free/*/meta.json' \
+            '/db/3ds/unknown-other/*/meta.json' \
+            '/db/3ds/virtual-console/*/meta.json'
+          git -C "$work/3dsdb" checkout --quiet HEAD
+          python3 -I -B scripts/prepare_3dsdb.py \
+            --3dsdb-dir "$work/3dsdb" \
+            --tree-list "$work/3dsdb-tree.txt" \
+            --commit "$dsdb_commit" \
+            --games-tsv "$work/3ds-games-info/games.tsv" \
+            --out-games-json "$work/games.json" \
+            --out-media-manifest "$work/media-manifest.json"
+
+          # 4. GameTDB XML databases unpacked cleanly from zip archives.
+          fetch_gametdb() {
+            local zip_name=$1 xml_name=$2
+            local zip_path="$work/gametdb/$zip_name"
+            local xml_path="$work/gametdb/$xml_name"
+            curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --max-time 180 \
+              --user-agent 'kgb-store-extras-build/1.0' \
+              -o "$zip_path.part" "https://www.gametdb.com/$zip_name"
+            mv "$zip_path.part" "$zip_path"
+            unzip -tq "$zip_path"
+            unzip -p "$zip_path" "$xml_name" > "$xml_path.part"
+            test -s "$xml_path.part"
+            mv "$xml_path.part" "$xml_path"
+          }
+          fetch_gametdb 3dstdb.zip 3dstdb.xml
+          fetch_gametdb dstdb.zip dstdb.xml
+      - name: Build shards, collections, and store index
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/upstream"
+          dsdb_commit=$(cat "$work/3dsdb.commit")
+          rm -rf out
+          mkdir -p out
+
+          python3 -I -B scripts/build_shards.py \
+            --out-dir out \
+            --games-json "$work/games.json" \
+            --media-manifest "$work/media-manifest.json" \
+            --games-tsv "$work/3ds-games-info/games.tsv" \
+            --gametdb-3ds "$work/gametdb/3dstdb.xml" \
+            --gametdb-ds "$work/gametdb/dstdb.xml" \
+            --nds-tsv "$work/retro-games-info/tables/nds.tsv" \
+            --dsi-tsv "$work/retro-games-info/tables/dsi.tsv" \
+            --report-json "$work/shards-report.json"
+
+          python3 -I -B scripts/build_collections.py \
+            --collections-dir collections \
+            --audit-dir audit \
+            --games-tsv "$work/3ds-games-info/games.tsv" \
+            --retro-dir "$work/retro-games-info/tables" \
+            --out out/collections.tsv.gz
+
+          if [ -d ranks ]; then
+            cp -R ranks out/ranks
+          fi
+
+          signed_at=$(date -u +%s)
+          prev_signed_at=""
+          if [ -f store.index.tsv ]; then
+            prev_signed_at=$(awk -F '\t' '$1 == "meta" && $2 == "signed_at" { print $3; exit }' store.index.tsv)
+            if printf '%s\n' "$prev_signed_at" | grep -Eq '^[1-9][0-9]*$'; then
+              if [ "$signed_at" -le "$prev_signed_at" ]; then
+                signed_at=$((prev_signed_at + 1))
+              fi
+            else
+              prev_signed_at=""
+            fi
+          fi
+
+          SOURCE_DATE_EPOCH="$signed_at" python3 -I -B scripts/build_index.py \
+            --data-dir out \
+            --3dsdb-commit "$dsdb_commit" \
+            --out out/store.index.tsv
+
+          # Reuse previous signed_at when no artifact or 3dsdb commit changed so publish is a no-op.
+          if [ -f store.index.tsv ] && [ -n "$prev_signed_at" ]; then
+            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' store.index.tsv > "$work/prev.index.nostamp"
+            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' out/store.index.tsv > "$work/new.index.nostamp"
+            if cmp -s "$work/prev.index.nostamp" "$work/new.index.nostamp"; then
+              SOURCE_DATE_EPOCH="$prev_signed_at" python3 -I -B scripts/build_index.py \
+                --data-dir out \
+                --3dsdb-commit "$dsdb_commit" \
+                --out out/store.index.tsv
+            fi
+          fi
+      - name: Verify built outputs
+        run: |
+          set -euo pipefail
+          for sys in 3ds nds dsi; do
+            test -s "out/desc/$sys/manifest.tsv"
+            shard_count=$(find "out/desc/$sys" -maxdepth 1 -name '*.z' | wc -l | tr -d ' ')
+            test "$shard_count" -eq 256
+            desc_count=$(awk -F '\t' -v p="$sys" '$1 == "desc" && $2 == p { print $6; exit }' out/store.index.tsv)
+            test -n "$desc_count"
+            test "$desc_count" -gt 0
+          done
+          test -s out/shots/3ds.shots.tsv.gz
+          shots_3ds=$(awk -F '\t' '$1 == "shots" && $2 == "3ds" { print $6; exit }' out/store.index.tsv)
+          test -n "$shots_3ds"
+          test "$shots_3ds" -gt 0
+          test -s out/collections.tsv.gz
+          test -s out/store.index.tsv
+          cat out/store.index.tsv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: store-extras-bundle
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            out/desc
+            out/shots
+            out/collections.tsv.gz
+            out/store.index.tsv
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: store-extras-index
+          if-no-files-found: error
+          retention-days: 7
+          path: out/store.index.tsv
+
+  sign:
+    needs: build
+    if: inputs.publish == true || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # The public key only; no build code runs here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: store.pub
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: store-extras-index
+          path: out
+      - name: Sign and verify store.index.tsv
+        env:
+          SIGNING_KEY: ${{ secrets.STORE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ ! -f store.pub ]; then
+            echo "::error::store.pub is missing; commit the Ed25519 public key before publishing."
+            exit 1
+          fi
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The STORE_SIGNING_KEY secret is missing, and store artifacts are published only with their signature."
+            exit 1
+          fi
+          test -s out/store.index.tsv
+          key="$RUNNER_TEMP/signing.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.tsv -out out/store.index.tsv.sig
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile out/store.index.tsv.sig
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: store-extras-signature
+          if-no-files-found: error
+          retention-days: 7
+          path: out/store.index.tsv.sig
+
+  publish:
+    needs: [build, sign]
+    if: inputs.publish == true || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: store-extras-bundle
+          path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: store-extras-signature
+          path: out
+      - name: Install and verify signed store artifacts
+        run: |
+          set -euo pipefail
+          if [ ! -f store.pub ]; then
+            echo "::error::store.pub is missing; refusing to publish unsigned store artifacts."
+            exit 1
+          fi
+          test -s out/store.index.tsv
+          test -s out/store.index.tsv.sig
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile out/store.index.tsv.sig
+          rm -rf desc shots
+          cp -R out/desc desc
+          cp -R out/shots shots
+          cp out/collections.tsv.gz collections.tsv.gz
+          cp out/store.index.tsv store.index.tsv
+          cp out/store.index.tsv.sig store.index.tsv.sig
+          rm -rf out
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig
+          signed_at=$(awk -F '\t' '$1 == "meta" && $2 == "signed_at" { print $3; exit }' store.index.tsv)
+          dsdb_commit=$(awk -F '\t' '$1 == "meta" && $2 == "3dsdb_commit" { print $3; exit }' store.index.tsv)
+          SOURCE_DATE_EPOCH="$signed_at" python3 -I -B scripts/build_index.py \
+            --data-dir . \
+            --3dsdb-commit "$dsdb_commit" \
+            --out "$RUNNER_TEMP/verify.store.index.tsv"
+          cmp -s store.index.tsv "$RUNNER_TEMP/verify.store.index.tsv"
+      - name: Install ruff
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ruff==0.17.6
+          printf '%s\n' "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Verify repository and test suite
+        run: bash tests/run.sh
+      - name: Commit and push when artifacts changed
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig)" ]; then
+            echo "Store artifacts are unchanged."
+            exit 0
+          fi
+          git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -q -m 'chore(data): update signed store extras from upstream catalogs'
+          git push

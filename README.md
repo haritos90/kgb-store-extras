@@ -7,6 +7,7 @@ On-demand game descriptions, screenshot pointer manifests, curated discovery col
 | Path | Holds |
 | --- | --- |
 | [`scripts/common.py`](scripts/common.py) | Shared deterministic zlib/gzip, CRC32 sharding, SHA-256, and TSV escaping helpers |
+| [`scripts/prepare_3dsdb.py`](scripts/prepare_3dsdb.py) | Deterministic converter turning a sparse `ghost-land/3dsdb` checkout and `games.tsv` into `games.json` and `media-manifest.json` |
 | [`scripts/build_shards.py`](scripts/build_shards.py) | Deterministic 256-shard description and screenshot pointer builder for `3ds`, `nds`, and `dsi` |
 | [`scripts/validate_collections.py`](scripts/validate_collections.py) | Five-layer fake-out audit validator for curated collections |
 | [`scripts/build_collections.py`](scripts/build_collections.py) | Validated curated collections packer emitting deterministic `collections.tsv.gz` |
@@ -15,6 +16,7 @@ On-demand game descriptions, screenshot pointer manifests, curated discovery col
 | [`collections/`](collections/) | Verified curated collection definitions (`catalog.tsv` and `<id>.tsv`) |
 | [`audit/`](audit/) | Mandatory fake-out verification logs (`<id>.audit.tsv` and `excluded_fakeouts.tsv`) |
 | [`tests/`](tests/) | Automated unit, integration, determinism, malformed-input, fake-out rejection, and hygiene checks |
+| [`.github/workflows/update.yml`](.github/workflows/update.yml) | Hardened weekly and manual workflow that builds, signs, verifies, and publishes store artifacts |
 
 ## Generated artifacts and schemas
 
@@ -78,6 +80,17 @@ Run the offline automated test suite and linter:
 ```sh
 bash tests/run.sh
 ```
+
+## Automated updates and signing
+
+The [`.github/workflows/update.yml`](.github/workflows/update.yml) workflow runs weekly on schedule and can also be triggered manually via `workflow_dispatch`. Manual runs default to `publish=false` (dry-run mode), running `test` and `build` and uploading the generated bundle without requiring signing credentials; setting `publish=true` (or running on schedule) executes the full `test` -> `build` -> `sign` -> `publish` pipeline.
+
+- **`test`**: Calls [`.github/workflows/test.yml`](.github/workflows/test.yml) to lint scripts and run the offline test suite.
+- **`build`** (`contents: read`): Fetches `haritos90/3ds-games-info`, `haritos90/retro-games-info`, a blobless sparse checkout of `ghost-land/3dsdb` (resolving its exact 40-hex commit SHA without downloading image blobs), and GameTDB `3dstdb.xml` / `dstdb.xml`; builds `desc/`, `shots/`, `collections.tsv.gz`, and `store.index.tsv`; verifies all outputs; and uploads the artifact bundle.
+- **`sign`** (`environment: release`, `contents: read`): Sparse-checkouts only `store.pub`, downloads `store.index.tsv`, signs it using the `STORE_SIGNING_KEY` Ed25519 private key secret, verifies `store.index.tsv.sig` against `store.pub`, and uploads the signature.
+- **`publish`** (`contents: write`): Installs the generated artifacts, re-verifies `store.index.tsv.sig` against `store.pub` and manifest parity across all shards, runs `bash tests/run.sh`, and commits to `main` only when files changed.
+
+To enable signing and publishing, commit the Ed25519 public key as `store.pub` at the repository root and configure the matching private PEM as the `STORE_SIGNING_KEY` secret in the repository's `release` environment.
 
 ## Credits and data attribution
 
