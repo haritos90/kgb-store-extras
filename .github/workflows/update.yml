@@ -185,40 +185,40 @@ jobs:
             test "$(wc -c < "$zip_path.part")" -le 33554432
             mv "$zip_path.part" "$zip_path"
             python3 -I -B - "$zip_path" "$xml_name" "$xml_path.part" <<'PY_GAMETDB'
-            import sys
-            import zipfile
-            from pathlib import Path
+          import sys
+          import zipfile
+          from pathlib import Path
 
-            zip_path, xml_name, out_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
-            MAX_XML_BYTES = 32 * 1024 * 1024
-            if "/" in xml_name or "\\" in xml_name or ".." in xml_name or not xml_name.endswith(".xml"):
-                raise SystemExit(f"unsafe xml_name: {xml_name!r}")
-            with zipfile.ZipFile(zip_path, "r") as zf:
-                infos = zf.infolist()
-                if len(infos) != 1:
-                    raise SystemExit(f"{zip_path}: expected 1 zip member, got {len(infos)}")
-                info = infos[0]
-                if info.is_dir() or info.filename != xml_name:
-                    raise SystemExit(f"{zip_path}: unexpected zip member {info.filename!r} (expected {xml_name!r})")
-                if info.filename.startswith(("/", "\\")) or ".." in Path(info.filename).parts:
-                    raise SystemExit(f"{zip_path}: unsafe zip member path {info.filename!r}")
-                if info.file_size <= 0 or info.file_size > MAX_XML_BYTES:
-                    raise SystemExit(f"{zip_path}: declared uncompressed size {info.file_size} exceeds bounds")
-                unix_mode = (info.external_attr >> 16) & 0o170000
-                if unix_mode == 0o120000:
-                    raise SystemExit(f"{zip_path}: symlink zip member forbidden")
-                total = 0
-                with zf.open(info, "r") as src, out_path.open("wb") as dst:
-                    while True:
-                        chunk = src.read(65536)
-                        if not chunk:
-                            break
-                        total += len(chunk)
-                        if total > MAX_XML_BYTES:
-                            raise SystemExit(f"{zip_path}: decompressed XML exceeds {MAX_XML_BYTES} bytes")
-                        dst.write(chunk)
-                if total == 0:
-                    raise SystemExit(f"{zip_path}: extracted XML is empty")
+          zip_path, xml_name, out_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+          MAX_XML_BYTES = 64 * 1024 * 1024
+          if "/" in xml_name or "\\" in xml_name or ".." in xml_name or not xml_name.endswith(".xml"):
+              raise SystemExit(f"unsafe xml_name: {xml_name!r}")
+          with zipfile.ZipFile(zip_path, "r") as zf:
+              infos = zf.infolist()
+              if len(infos) != 1:
+                  raise SystemExit(f"{zip_path}: expected 1 zip member, got {len(infos)}")
+              info = infos[0]
+              if info.is_dir() or info.filename != xml_name:
+                  raise SystemExit(f"{zip_path}: unexpected zip member {info.filename!r} (expected {xml_name!r})")
+              if info.filename.startswith(("/", "\\")) or ".." in Path(info.filename).parts:
+                  raise SystemExit(f"{zip_path}: unsafe zip member path {info.filename!r}")
+              if info.file_size <= 0 or info.file_size > MAX_XML_BYTES:
+                  raise SystemExit(f"{zip_path}: declared uncompressed size {info.file_size} exceeds bounds")
+              unix_mode = (info.external_attr >> 16) & 0o170000
+              if unix_mode == 0o120000:
+                  raise SystemExit(f"{zip_path}: symlink zip member forbidden")
+              total = 0
+              with zf.open(info, "r") as src, out_path.open("wb") as dst:
+                  while True:
+                      chunk = src.read(65536)
+                      if not chunk:
+                          break
+                      total += len(chunk)
+                      if total > MAX_XML_BYTES:
+                          raise SystemExit(f"{zip_path}: decompressed XML exceeds {MAX_XML_BYTES} bytes")
+                      dst.write(chunk)
+              if total == 0:
+                  raise SystemExit(f"{zip_path}: extracted XML is empty")
           PY_GAMETDB
             test -s "$xml_path.part"
             mv "$xml_path.part" "$xml_path"

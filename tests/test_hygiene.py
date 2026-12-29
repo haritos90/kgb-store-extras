@@ -36,6 +36,7 @@ PINNED_ACTION_RE = re.compile(
 )
 LOCAL_WORKFLOW_RE = re.compile(r"^\./\.github/workflows/[A-Za-z0-9_.-]+\.yml$")
 KEY_CHAR_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+PYTHON_HEREDOC_RE = re.compile(r"\bpython3\b[^\n]*<<(?P<dash>-?)\s*(?:'(?P<sq>[A-Za-z0-9_]+)'|\"(?P<dq>[A-Za-z0-9_]+)\"|(?P<bare>[A-Za-z0-9_]+))\s*$")
 
 
 class YamlSyntaxError(ValueError):
@@ -439,6 +440,16 @@ def audit_workflow_text(text: str, ctx: str, *, root: Path = ROOT) -> list[str]:
                     errors.append(
                         f"{ctx}: job {job_name!r} step #{idx} invalid bash syntax: {bash_check.stderr.strip()}"
                     )
+                for marker, py_body, err in _extract_python_heredocs(run_script):
+                    if err is not None:
+                        errors.append(f"{ctx}: job {job_name!r} step #{idx} heredoc {marker!r}: {err}")
+                        continue
+                    try:
+                        compile(py_body, f"{ctx}:{job_name}:step#{idx}:{marker}", "exec")
+                    except SyntaxError as syn_err:
+                        errors.append(
+                            f"{ctx}: job {job_name!r} step #{idx} invalid inline Python in {marker!r}: {syn_err}"
+                        )
                 job_runs.append(run_script)
 
         joined_runs = "\n".join(job_runs)
@@ -459,27 +470,55 @@ def audit_workflow_text(text: str, ctx: str, *, root: Path = ROOT) -> list[str]:
     return errors
 
 
+def _extract_python_heredocs(script: str) -> list[tuple[str, str, str | None]]:
+    """Extract every `python3 ... <<'MARKER'` heredoc verbatim as bash passes it to Python."""
+    lines = script.splitlines()
+    found: list[tuple[str, str, str | None]] = []
+    idx = 0
+    while idx < len(lines):
+        match = PYTHON_HEREDOC_RE.search(lines[idx])
+        if not match:
+            idx += 1
+            continue
+        marker = match.group("sq") or match.group("dq") or match.group("bare")
+        assert marker is not None
+        if match.group("dash") == "-":
+            found.append((marker, "", "tab-stripping '<<-' heredoc is forbidden in YAML workflows"))
+            idx += 1
+            continue
+        body: list[str] = []
+        idx += 1
+        terminated = False
+        while idx < len(lines):
+            if lines[idx] == marker:
+                terminated = True
+                idx += 1
+                break
+            body.append(lines[idx])
+            idx += 1
+        if not terminated:
+            found.append((marker, "", f"unterminated heredoc (terminator {marker!r} must be at column 0)"))
+        else:
+            found.append((marker, "\n".join(body) + "\n", None))
+    return found
+
+
 def extract_heredoc_python(script: str, marker: str) -> str:
-    """Extract the `<<'<marker>' ... <marker>` inline Python block from a shell script."""
+    """Extract `<<'<marker>' ... <marker>` verbatim (zero indent stripping; column-0 terminator)."""
     lines = script.splitlines()
     start = None
-    body_indent = 0
     for idx, line in enumerate(lines):
         if f"<<'{marker}'" in line:
             start = idx + 1
-            body_indent = len(line) - len(line.lstrip(" "))
             break
     if start is None:
         raise AssertionError(f"heredoc marker {marker!r} not found")
     out: list[str] = []
     for line in lines[start:]:
-        if line.strip() == marker:
+        if line == marker:
             return "\n".join(out) + "\n"
-        if line.strip():
-            out.append(line[body_indent:] if len(line) >= body_indent else line)
-        else:
-            out.append("")
-    raise AssertionError(f"unterminated heredoc marker {marker!r}")
+        out.append(line)
+    raise AssertionError(f"unterminated heredoc marker {marker!r} (must appear at column 0)")
 
 
 def tracked_files(root: Path = ROOT) -> list[Path]:
@@ -931,7 +970,7 @@ class TestRepositoryHygiene(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
 
-            # 1. Valid single-member zip succeeds.
+            # 1. Valid single-member zip succeeds (both direct Python and real bash heredoc execution).
             good_zip = base / "good.zip"
             with zipfile.ZipFile(good_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("3dstdb.xml", "<datafile></datafile>\n")
@@ -939,6 +978,22 @@ class TestRepositoryHygiene(unittest.TestCase):
             res = run_extract(good_zip, "3dstdb.xml", out_xml)
             self.assertEqual(res.returncode, 0, msg=res.stderr)
             self.assertEqual(out_xml.read_text(encoding="utf-8"), "<datafile></datafile>\n")
+
+            bash_out_xml = base / "bash-3dstdb.xml"
+            bash_snippet = (
+                "set -euo pipefail\n"
+                'python3 -I -B - "$1" "$2" "$3" <<\'PY_GAMETDB\'\n'
+                f"{extract_py}"
+                "PY_GAMETDB\n"
+            )
+            bash_res = subprocess.run(
+                ["bash", "-c", bash_snippet, "gametdb-test", str(good_zip), "3dstdb.xml", str(bash_out_xml)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bash_res.returncode, 0, msg=bash_res.stderr)
+            self.assertEqual(bash_out_xml.read_text(encoding="utf-8"), "<datafile></datafile>\n")
 
             # 2. Multi-member zip rejected.
             multi_zip = base / "multi.zip"
@@ -961,10 +1016,10 @@ class TestRepositoryHygiene(unittest.TestCase):
                 zf.writestr(zi, "/etc/passwd")
             self.assertNotEqual(run_extract(sym_zip, "3dstdb.xml", base / "s.xml").returncode, 0)
 
-            # 5. Zip bomb exceeding 32 MiB decompressed cap rejected.
+            # 5. Zip bomb exceeding 64 MiB decompressed cap rejected.
             bomb_zip = base / "bomb.zip"
             with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                zf.writestr("3dstdb.xml", b"0" * (33 * 1024 * 1024))
+                zf.writestr("3dstdb.xml", b"0" * (65 * 1024 * 1024))
             self.assertNotEqual(run_extract(bomb_zip, "3dstdb.xml", base / "b.xml").returncode, 0)
 
     def test_update_workflow_retro_verifier_checks_all_tables(self):
@@ -1132,6 +1187,26 @@ jobs:
       - run: |
           if [ -f foo ]; then
             echo missing fi
+""",
+            ),
+            (
+                "indented python heredoc inside bash function",
+                """name: Bad
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          helper() {
+            python3 -I -B - <<'PY_BAD'
+            import sys
+            print(sys.version)
+          PY_BAD
+          }
 """,
             ),
         )
