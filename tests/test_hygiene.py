@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Public repository hygiene, markdown single-line, workflow security, and schema checks."""
 
+import gzip
+import hashlib
 import importlib.util
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -399,8 +405,6 @@ def audit_workflow_text(text: str, ctx: str, *, root: Path = ROOT) -> list[str]:
             errors.append(f"{ctx}: job {job_name!r} missing steps")
             continue
 
-        job_perms = job_def.get("permissions") if "permissions" in job_def else top_perms
-        is_write_job = isinstance(job_perms, dict) and job_perms.get("contents") == "write"
         job_runs: list[str] = []
 
         for idx, step in enumerate(steps, start=1):
@@ -411,12 +415,12 @@ def audit_workflow_text(text: str, ctx: str, *, root: Path = ROOT) -> list[str]:
             if step_uses is not None:
                 if not isinstance(step_uses, str) or not PINNED_ACTION_RE.match(step_uses):
                     errors.append(f"{ctx}: job {job_name!r} step #{idx} uses unpinned action {step_uses!r}")
-                elif step_uses.startswith("actions/checkout@") and not is_write_job:
+                elif step_uses.startswith("actions/checkout@"):
                     step_with = step.get("with")
                     persist = step_with.get("persist-credentials") if isinstance(step_with, dict) else None
                     if str(persist).lower() != "false":
                         errors.append(
-                            f"{ctx}: read-only job {job_name!r} checkout step #{idx} must set persist-credentials: false"
+                            f"{ctx}: job {job_name!r} checkout step #{idx} must set persist-credentials: false"
                         )
             run_script = step.get("run")
             if isinstance(run_script, str):
@@ -455,14 +459,58 @@ def audit_workflow_text(text: str, ctx: str, *, root: Path = ROOT) -> list[str]:
     return errors
 
 
-def tracked_files() -> list[Path]:
+def extract_heredoc_python(script: str, marker: str) -> str:
+    """Extract the `<<'<marker>' ... <marker>` inline Python block from a shell script."""
+    lines = script.splitlines()
+    start = None
+    body_indent = 0
+    for idx, line in enumerate(lines):
+        if f"<<'{marker}'" in line:
+            start = idx + 1
+            body_indent = len(line) - len(line.lstrip(" "))
+            break
+    if start is None:
+        raise AssertionError(f"heredoc marker {marker!r} not found")
+    out: list[str] = []
+    for line in lines[start:]:
+        if line.strip() == marker:
+            return "\n".join(out) + "\n"
+        if line.strip():
+            out.append(line[body_indent:] if len(line) >= body_indent else line)
+        else:
+            out.append("")
+    raise AssertionError(f"unterminated heredoc marker {marker!r}")
+
+
+def tracked_files(root: Path = ROOT) -> list[Path]:
     res = subprocess.run(
-        ["git", "-C", str(ROOT), "ls-files"],
+        ["git", "-C", str(root), "ls-files"],
         capture_output=True,
         text=True,
         check=True,
     )
-    return [ROOT / line for line in res.stdout.splitlines() if line]
+    deleted_res = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--deleted"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    deleted = {line for line in deleted_res.stdout.splitlines() if line}
+    return [root / line for line in res.stdout.splitlines() if line and line not in deleted]
+
+
+def scan_private_hygiene(root: Path = ROOT) -> list[str]:
+    hits: list[str] = []
+    for path in tracked_files(root):
+        if path.name == "LICENSE" or path.suffix in BINARY_ARTIFACT_SUFFIXES or not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(root).as_posix()
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for label, pattern in FORBIDDEN_PATTERNS:
+                if pattern.search(line):
+                    hits.append(f"{rel}:{lineno}: {label}")
+    return hits
 
 
 class TestRepositoryHygiene(unittest.TestCase):
@@ -472,17 +520,26 @@ class TestRepositoryHygiene(unittest.TestCase):
         self.assertEqual(lic.stat().st_size, 35_149)
 
     def test_no_private_paths_names_or_internal_ids(self):
-        hits = []
-        for path in tracked_files():
-            if path.name == "LICENSE" or path.suffix in BINARY_ARTIFACT_SUFFIXES:
-                continue
-            text = path.read_text(encoding="utf-8")
-            rel = path.relative_to(ROOT).as_posix()
-            for lineno, line in enumerate(text.splitlines(), start=1):
-                for label, pattern in FORBIDDEN_PATTERNS:
-                    if pattern.search(line):
-                        hits.append(f"{rel}:{lineno}: {label}")
+        hits = scan_private_hygiene(ROOT)
         self.assertEqual(hits, [], msg="Public hygiene violations:\n" + "\n".join(hits))
+
+    def test_hygiene_scan_handles_unstaged_deleted_tracked_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+            subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "main"], env=env, check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Sample Builder"], env=env, check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "builder@example.org"], env=env, check=True)
+            legacy = repo / "desc" / "legacy" / "manifest.tsv"
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text("shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256\n", encoding="utf-8")
+            (repo / "keep.txt").write_text("clean\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], env=env, check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], env=env, check=True)
+
+            shutil.rmtree(repo / "desc")
+            self.assertEqual(scan_private_hygiene(repo), [])
 
     def test_markdown_paragraphs_and_lists_are_single_line(self):
         violations = []
@@ -563,42 +620,90 @@ class TestRepositoryHygiene(unittest.TestCase):
         jobs = upd["jobs"]
         self.assertEqual(jobs["test"].get("uses"), "./.github/workflows/test.yml")
         self.assertEqual(jobs["build"].get("permissions"), {"contents": "read"})
+        self.assertEqual(jobs["build"].get("outputs"), {"changed": "${{ steps.build.outputs.changed }}"})
         self.assertEqual(jobs["sign"].get("environment"), "release")
         self.assertEqual(jobs["sign"].get("permissions"), {"contents": "read"})
         self.assertEqual(jobs["publish"].get("permissions"), {"contents": "write"})
         self.assertEqual(jobs["publish"].get("needs"), ["build", "sign"])
 
-        # sign must sparse-checkout ONLY store.pub with persist-credentials: false.
+        # sign and publish must require refs/heads/main and changed == 'true'.
+        for job_name in ("sign", "publish"):
+            cond = str(jobs[job_name].get("if", ""))
+            self.assertIn("github.ref == 'refs/heads/main'", cond, msg=f"{job_name} missing main-branch guard")
+            self.assertIn(
+                "needs.build.outputs.changed == 'true'",
+                cond,
+                msg=f"{job_name} missing no-op changed guard",
+            )
+
+        # sign must sparse-checkout ONLY /store.pub with persist-credentials: false.
         sign_checkouts = [
             st for st in jobs["sign"]["steps"] if str(st.get("uses", "")).startswith("actions/checkout@")
         ]
         self.assertEqual(len(sign_checkouts), 1)
         sign_with = sign_checkouts[0].get("with") or {}
         self.assertEqual(str(sign_with.get("persist-credentials")).lower(), "false")
-        self.assertEqual(sign_with.get("sparse-checkout"), "store.pub")
+        self.assertEqual(sign_with.get("sparse-checkout"), "/store.pub")
         self.assertEqual(str(sign_with.get("sparse-checkout-cone-mode")).lower(), "false")
 
         sign_runs = "\n".join(st["run"] for st in jobs["sign"]["steps"] if isinstance(st.get("run"), str))
-        self.assertIn("STORE_SIGNING_KEY", json_like := str(jobs["sign"]["steps"]))
+        self.assertIn("STORE_SIGNING_KEY", str(jobs["sign"]["steps"]))
+        self.assertIn("PY_SIGN_VALIDATE", sign_runs)
         self.assertIn("store.pub", sign_runs)
         self.assertIn(
-            'openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.tsv -out out/store.index.tsv.sig',
+            'openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.tsv -out "$sig_part"',
             sign_runs,
         )
         self.assertIn(
-            "openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile out/store.index.tsv.sig",
+            'openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile "$sig_part"',
             sign_runs,
         )
-        self.assertNotEqual(json_like, "")
+        self.assertIn('test "$(wc -c < "$sig_part")" -eq 64', sign_runs)
 
-        # publish must verify store.index.tsv.sig against store.pub and run tests/run.sh.
-        pub_runs = "\n".join(st["run"] for st in jobs["publish"]["steps"] if isinstance(st.get("run"), str))
+        # publish must use persist-credentials: false, skip pip install, verify out/ strictly,
+        # stage before tests/test_hygiene.py, and scope github.token exclusively to the final push step.
+        pub_steps = jobs["publish"]["steps"]
+        pub_checkouts = [st for st in pub_steps if str(st.get("uses", "")).startswith("actions/checkout@")]
+        self.assertEqual(len(pub_checkouts), 1)
+        pub_with = pub_checkouts[0].get("with") or {}
+        self.assertEqual(str(pub_with.get("persist-credentials")).lower(), "false")
+
+        token_steps = [
+            idx
+            for idx, st in enumerate(pub_steps)
+            if "github.token" in str(st.get("env", "")) or "GITHUB_TOKEN" in str(st.get("env", ""))
+        ]
+        self.assertEqual(token_steps, [len(pub_steps) - 1], "github.token must only be passed to final push step")
+
+        pub_runs = "\n".join(st["run"] for st in pub_steps if isinstance(st.get("run"), str))
         self.assertRegex(pub_runs, r"openssl\s+pkeyutl\s+-verify\b[^\n]*-pubin\s+-inkey\s+store\.pub\b")
-        self.assertIn("bash tests/run.sh", pub_runs)
+        self.assertIn("PY_VERIFY_BUNDLE", pub_runs)
+        self.assertNotIn("pip install", pub_runs)
+        self.assertIn("git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig", pub_runs)
+        self.assertIn("test_hygiene.py", pub_runs)
+        self.assertIn('python3 -I -B "tests/$suite"', pub_runs)
+        self.assertLess(
+            pub_runs.index("git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig"),
+            pub_runs.index("test_hygiene.py"),
+            "publish must stage changes before running test_hygiene.py",
+        )
+        self.assertIn("GIT_CONFIG_COUNT=1", pub_runs)
+        self.assertIn("http.https://github.com/.extraheader", pub_runs)
         self.assertIn("github-actions[bot]", pub_runs)
 
-        # build must invoke prepare_3dsdb, build_shards, build_collections, and build_index.
+        # build must pin upstream table.pub fingerprints, harden git and curl, avoid unzip -p,
+        # and invoke prepare_3dsdb, build_shards, build_collections, and build_index.
         build_runs = "\n".join(st["run"] for st in jobs["build"]["steps"] if isinstance(st.get("run"), str))
+        self.assertIn("a3347aed64aa5d051fee6520345872684f2b8a0690cc07987092feb32ab6a256", build_runs)
+        self.assertIn("927747891373c22b4ab3ba764554bd97dc6270d03c35a121858248b64769bf55", build_runs)
+        self.assertIn("-c core.symlinks=false", build_runs)
+        self.assertIn("-c protocol.allow=never", build_runs)
+        self.assertIn("-c protocol.https.allow=always", build_runs)
+        self.assertIn("--proto '=https' --proto-redir '=https'", build_runs)
+        self.assertIn("--max-filesize", build_runs)
+        self.assertNotIn("unzip -p", build_runs)
+        self.assertIn("PY_RETRO", build_runs)
+        self.assertIn("PY_GAMETDB", build_runs)
         for script in (
             "scripts/prepare_3dsdb.py",
             "scripts/build_shards.py",
@@ -606,6 +711,305 @@ class TestRepositoryHygiene(unittest.TestCase):
             "scripts/build_index.py",
         ):
             self.assertIn(script, build_runs)
+
+    def test_update_workflow_sign_validator_rejects_oracle_payloads(self):
+        upd = parse_workflow_yaml((ROOT / ".github" / "workflows" / "update.yml").read_text(encoding="utf-8"))
+        sign_runs = "\n".join(
+            st["run"] for st in upd["jobs"]["sign"]["steps"] if isinstance(st.get("run"), str)
+        )
+        sign_py = extract_heredoc_python(sign_runs, "PY_SIGN_VALIDATE")
+
+        def run_validator(cwd: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", sign_py],
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        sha0 = "0" * 64
+        sha1 = "1" * 64
+        sha2 = "2" * 64
+        commit = "a" * 40
+        url_tpl = (
+            "https://raw.githubusercontent.com/ghost-land/3dsdb/"
+            "{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg"
+        )
+        valid_index = (
+            "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra\n"
+            "meta\tschema_version\t1\t0\t0\t0\t\n"
+            "meta\tsigned_at\t1700000000\t0\t0\t0\t\n"
+            f"meta\t3dsdb_commit\t{commit}\t0\t0\t0\t{url_tpl}\n"
+            f"desc\t3ds\t{sha0}\t1024\t512\t10\tshards=256;max_raw=512;max_z=256;with_desc=10;with_shots=5\n"
+            f"shots\t3ds\t{sha1}\t200\t120\t5\tpacked_sha256={sha2};path=shots/3ds.shots.tsv.gz\n"
+            f"collections\tall\t{sha1}\t100\t80\t0\tentries=0;packed_sha256={sha2};path=collections.tsv.gz\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "out").mkdir()
+            (work / "out" / "store.index.tsv").write_text(valid_index, encoding="utf-8")
+            ok = run_validator(work)
+            self.assertEqual(ok.returncode, 0, msg=ok.stderr)
+
+        bad_cases = (
+            ("arbitrary blob", "not a store index\n"),
+            ("empty file", ""),
+            ("oversized > 65536", valid_index + ("# pad\n" * 12000)),
+            ("signed_at zero", valid_index.replace("1700000000", "0")),
+            ("unknown meta key", valid_index.replace("meta\tsigned_at", "meta\tcustom_blob\tfoo\t0\t0\t0\t\nmeta\tsigned_at")),
+            ("bad sha256", valid_index.replace(sha0, "not-a-sha256")),
+            ("meta only with zero artifacts", "\n".join(valid_index.splitlines()[:4]) + "\n"),
+            ("crlf", valid_index.replace("\n", "\r\n")),
+        )
+        for label, payload in bad_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                (work / "out").mkdir()
+                (work / "out" / "store.index.tsv").write_text(payload, encoding="utf-8")
+                res = run_validator(work)
+                self.assertNotEqual(res.returncode, 0, msg=f"sign validator accepted {label}")
+
+        # Symlinked store.index.tsv and unexpected extra file in out/ must both fail.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            target = work / "real.tsv"
+            target.write_text(valid_index, encoding="utf-8")
+            (work / "out").mkdir()
+            (work / "out" / "store.index.tsv").symlink_to(target)
+            res = run_validator(work)
+            self.assertNotEqual(res.returncode, 0, "sign validator accepted symlinked store.index.tsv")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "out").mkdir()
+            (work / "out" / "store.index.tsv").write_text(valid_index, encoding="utf-8")
+            (work / "out" / "extra.bin").write_bytes(b"rogue")
+            res = run_validator(work)
+            self.assertNotEqual(res.returncode, 0, "sign validator accepted extra file in out/")
+
+    def test_update_workflow_publish_verifier_rejects_smuggled_files_and_symlinks(self):
+        upd = parse_workflow_yaml((ROOT / ".github" / "workflows" / "update.yml").read_text(encoding="utf-8"))
+        pub_runs = "\n".join(
+            st["run"] for st in upd["jobs"]["publish"]["steps"] if isinstance(st.get("run"), str)
+        )
+        verify_py = extract_heredoc_python(pub_runs, "PY_VERIFY_BUNDLE")
+
+        def make_valid_bundle(base: Path) -> None:
+            out = base / "out"
+            desc_3ds = out / "desc" / "3ds"
+            shots_dir = out / "shots"
+            desc_3ds.mkdir(parents=True)
+            shots_dir.mkdir(parents=True)
+
+            manifest_rows = ["shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256"]
+            total_raw = 0
+            total_z = 0
+            max_raw = 0
+            max_z = 0
+            import zlib
+
+            for idx in range(256):
+                raw_shard = b"kgb-desc\t1\t3ds\n"
+                z_shard = zlib.compress(raw_shard, 9)
+                (desc_3ds / f"{idx:02x}.z").write_bytes(z_shard)
+                total_raw += len(raw_shard)
+                total_z += len(z_shard)
+                max_raw = max(max_raw, len(raw_shard))
+                max_z = max(max_z, len(z_shard))
+                manifest_rows.append(
+                    f"{idx:02x}\t{len(raw_shard)}\t{len(z_shard)}\t0\t0\t{hashlib.sha256(z_shard).hexdigest()}"
+                )
+            manifest_bytes = ("\n".join(manifest_rows) + "\n").encode("utf-8")
+            (desc_3ds / "manifest.tsv").write_bytes(manifest_bytes)
+
+            shots_raw = b"title\tfolder\tcount\n00040000FFF00100\tbase\t2\n"
+            shots_gz = gzip.compress(shots_raw, compresslevel=9, mtime=0)
+            (shots_dir / "3ds.shots.tsv.gz").write_bytes(shots_gz)
+
+            col_raw = b"kgb-collections\t1\n"
+            col_gz = gzip.compress(col_raw, compresslevel=9, mtime=0)
+            (out / "collections.tsv.gz").write_bytes(col_gz)
+
+            url_tpl = (
+                "https://raw.githubusercontent.com/ghost-land/3dsdb/"
+                "{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg"
+            )
+            index_text = (
+                "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra\n"
+                "meta\tschema_version\t1\t0\t0\t0\t\n"
+                "meta\tsigned_at\t1700000000\t0\t0\t0\t\n"
+                f"meta\t3dsdb_commit\t{'a' * 40}\t0\t0\t0\t{url_tpl}\n"
+                f"desc\t3ds\t{hashlib.sha256(manifest_bytes).hexdigest()}\t{total_raw}\t{total_z}\t0\t"
+                f"shards=256;max_raw={max_raw};max_z={max_z};with_desc=0;with_shots=0\n"
+                f"shots\t3ds\t{hashlib.sha256(shots_raw).hexdigest()}\t{len(shots_raw)}\t{len(shots_gz)}\t1\t"
+                f"packed_sha256={hashlib.sha256(shots_gz).hexdigest()};path=shots/3ds.shots.tsv.gz\n"
+                f"collections\tall\t{hashlib.sha256(col_raw).hexdigest()}\t{len(col_raw)}\t{len(col_gz)}\t0\t"
+                f"entries=0;packed_sha256={hashlib.sha256(col_gz).hexdigest()};path=collections.tsv.gz\n"
+            )
+            (out / "store.index.tsv").write_text(index_text, encoding="utf-8")
+            (out / "store.index.tsv.sig").write_bytes(b"\x11" * 64)
+
+        def run_verifier(cwd: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", verify_py],
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        # Clean valid bundle passes.
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            make_valid_bundle(work)
+            ok = run_verifier(work)
+            self.assertEqual(ok.returncode, 0, msg=ok.stderr)
+
+        # Adversarial bundle mutations must all be rejected.
+        def mutate_smuggled_desc(w: Path) -> None:
+            (w / "out" / "desc" / "3ds" / "smuggled.txt").write_text("rogue", encoding="utf-8")
+
+        def mutate_smuggled_shots(w: Path) -> None:
+            (w / "out" / "shots" / "smuggled.txt").write_text("rogue", encoding="utf-8")
+
+        def mutate_smuggled_dir(w: Path) -> None:
+            (w / "out" / "desc" / "3ds" / "extra_dir").mkdir()
+
+        def mutate_symlink_shard(w: Path) -> None:
+            p = w / "out" / "desc" / "3ds" / "00.z"
+            target = w / "outside.z"
+            target.write_bytes(p.read_bytes())
+            p.unlink()
+            p.symlink_to(target)
+
+        def mutate_tampered_shard(w: Path) -> None:
+            p = w / "out" / "desc" / "3ds" / "00.z"
+            data = bytearray(p.read_bytes())
+            data[-1] ^= 0xFF
+            p.write_bytes(bytes(data))
+
+        def mutate_tampered_shots(w: Path) -> None:
+            p = w / "out" / "shots" / "3ds.shots.tsv.gz"
+            p.write_bytes(gzip.compress(b"tampered\n", compresslevel=9, mtime=0))
+
+        def mutate_missing_shard(w: Path) -> None:
+            (w / "out" / "desc" / "3ds" / "ff.z").unlink()
+
+        for label, mutator in (
+            ("smuggled file in out/desc/3ds", mutate_smuggled_desc),
+            ("smuggled file in out/shots", mutate_smuggled_shots),
+            ("smuggled dir in out/desc/3ds", mutate_smuggled_dir),
+            ("symlinked shard file", mutate_symlink_shard),
+            ("tampered shard hash", mutate_tampered_shard),
+            ("tampered shots gzip", mutate_tampered_shots),
+            ("missing shard", mutate_missing_shard),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                make_valid_bundle(work)
+                mutator(work)
+                res = run_verifier(work)
+                self.assertNotEqual(res.returncode, 0, msg=f"publish verifier accepted {label}")
+
+    def test_update_workflow_gametdb_extractor_rejects_zip_bombs_and_traversal(self):
+        upd = parse_workflow_yaml((ROOT / ".github" / "workflows" / "update.yml").read_text(encoding="utf-8"))
+        build_runs = "\n".join(
+            st["run"] for st in upd["jobs"]["build"]["steps"] if isinstance(st.get("run"), str)
+        )
+        extract_py = extract_heredoc_python(build_runs, "PY_GAMETDB")
+
+        def run_extract(zip_path: Path, xml_name: str, out_path: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", extract_py, str(zip_path), xml_name, str(out_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1. Valid single-member zip succeeds.
+            good_zip = base / "good.zip"
+            with zipfile.ZipFile(good_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("3dstdb.xml", "<datafile></datafile>\n")
+            out_xml = base / "3dstdb.xml"
+            res = run_extract(good_zip, "3dstdb.xml", out_xml)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertEqual(out_xml.read_text(encoding="utf-8"), "<datafile></datafile>\n")
+
+            # 2. Multi-member zip rejected.
+            multi_zip = base / "multi.zip"
+            with zipfile.ZipFile(multi_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("3dstdb.xml", "<datafile/>")
+                zf.writestr("extra.txt", "rogue")
+            self.assertNotEqual(run_extract(multi_zip, "3dstdb.xml", base / "m.xml").returncode, 0)
+
+            # 3. Path traversal member rejected.
+            trav_zip = base / "trav.zip"
+            with zipfile.ZipFile(trav_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("../3dstdb.xml", "<datafile/>")
+            self.assertNotEqual(run_extract(trav_zip, "3dstdb.xml", base / "t.xml").returncode, 0)
+
+            # 4. Symlink member rejected.
+            sym_zip = base / "sym.zip"
+            with zipfile.ZipFile(sym_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zi = zipfile.ZipInfo("3dstdb.xml")
+                zi.external_attr = 0o120777 << 16
+                zf.writestr(zi, "/etc/passwd")
+            self.assertNotEqual(run_extract(sym_zip, "3dstdb.xml", base / "s.xml").returncode, 0)
+
+            # 5. Zip bomb exceeding 32 MiB decompressed cap rejected.
+            bomb_zip = base / "bomb.zip"
+            with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("3dstdb.xml", b"0" * (33 * 1024 * 1024))
+            self.assertNotEqual(run_extract(bomb_zip, "3dstdb.xml", base / "b.xml").returncode, 0)
+
+    def test_update_workflow_retro_verifier_checks_all_tables(self):
+        upd = parse_workflow_yaml((ROOT / ".github" / "workflows" / "update.yml").read_text(encoding="utf-8"))
+        build_runs = "\n".join(
+            st["run"] for st in upd["jobs"]["build"]["steps"] if isinstance(st.get("run"), str)
+        )
+        retro_py = extract_heredoc_python(build_runs, "PY_RETRO")
+
+        def run_retro(tables_dir: Path) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-I", "-B", "-c", retro_py, str(tables_dir)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp) / "tables"
+            tdir.mkdir()
+            blobs = {
+                "nds": b"serial\tname\nNTR1\tSample DS\n",
+                "dsi": b"serial\tname\nTWL1\tSample DSi\n",
+                "gba": b"crc\tname\n12345678\tSample GBA\n",
+            }
+            idx_lines = ["table\trows\tsha256\tbytes\tpacked"]
+            for name, data in sorted(blobs.items()):
+                (tdir / f"{name}.tsv").write_bytes(data)
+                idx_lines.append(f"{name}\t1\t{hashlib.sha256(data).hexdigest()}\t{len(data)}\t10")
+            (tdir / "index.tsv").write_text("\n".join(idx_lines) + "\n", encoding="utf-8")
+            (tdir / "index.tsv.sig").write_bytes(b"\x22" * 64)
+
+            ok = run_retro(tdir)
+            self.assertEqual(ok.returncode, 0, msg=ok.stderr)
+
+            # Tampering non-nds/dsi table (gba.tsv) must fail!
+            (tdir / "gba.tsv").write_bytes(b"crc\tname\n99999999\tTampered GBA\n")
+            bad = run_retro(tdir)
+            self.assertNotEqual(bad.returncode, 0, "retro verifier failed to catch tampered gba.tsv")
+
+            # Restore gba.tsv and add an unlisted rogue table -> must fail!
+            (tdir / "gba.tsv").write_bytes(blobs["gba"])
+            (tdir / "rogue.tsv").write_bytes(b"crc\tname\n")
+            bad2 = run_retro(tdir)
+            self.assertNotEqual(bad2.returncode, 0, "retro verifier accepted unlisted rogue.tsv")
 
     def test_workflow_auditor_rejects_malformed_and_insecure_workflows(self):
         bad_yamls = (
@@ -660,6 +1064,22 @@ permissions:
 jobs:
   a:
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+""",
+            ),
+            (
+                "write-job checkout missing persist-credentials false",
+                """name: Bad
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
 """,

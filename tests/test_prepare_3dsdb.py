@@ -492,6 +492,123 @@ class TestPrepare3dsdb(unittest.TestCase):
             self.assertNotEqual(no_meta.returncode, 0)
             self.assertIn("meta.json", no_meta.stderr.lower())
 
+    def test_rejects_symlinked_and_oversized_meta_json_and_accepts_nul_tree(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+
+        def run_prepare(dsdb_dir: Path, tree_list: Path | None, out_base: Path) -> subprocess.CompletedProcess[str]:
+            cmd = [
+                sys.executable,
+                "-I",
+                "-B",
+                str(PREPARE_3DSDB),
+                "--3dsdb-dir",
+                str(dsdb_dir),
+                "--commit",
+                commit,
+                "--games-tsv",
+                str(FIXTURES / "games.tsv"),
+                "--out-games-json",
+                str(out_base / "games.json"),
+                "--out-media-manifest",
+                str(out_base / "media.json"),
+            ]
+            if tree_list is not None:
+                cmd.extend(["--tree-list", str(tree_list)])
+            return subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+        # 1. Symlinked meta.json pointing outside clone root must be rejected (no file leak).
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            secret = base / "runner-secret.json"
+            secret.write_text(
+                json.dumps({"product_code": "CTR-P-S01E", "description": "SECRET_RUNNER_LEAK"}),
+                encoding="utf-8",
+            )
+            dsdb = base / "3dsdb"
+            tid_dir = dsdb / "db" / "3ds" / "base" / "00040000FFF00100"
+            tid_dir.mkdir(parents=True)
+            (tid_dir / "meta.json").symlink_to(secret)
+            tree = base / "tree.txt"
+            tree.write_text("db/3ds/base/00040000FFF00100/meta.json\n", encoding="utf-8")
+
+            for use_tree in (tree, None):
+                out_dir = base / ("out_tree" if use_tree else "out_walk")
+                res = run_prepare(dsdb, use_tree, out_dir)
+                self.assertNotEqual(res.returncode, 0, msg=f"expected symlink rejection (tree={use_tree})")
+                self.assertIn("symlink", res.stderr.lower())
+                self.assertFalse((out_dir / "games.json").exists())
+
+        # 2. Symlinked meta.json pointing inside clone root must also be rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dsdb = base / "3dsdb"
+            tid_dir = dsdb / "db" / "3ds" / "base" / "00040000FFF00100"
+            tid_dir.mkdir(parents=True)
+            target = dsdb / "other.json"
+            target.write_text(json.dumps({"product_code": "CTR-P-S01E", "description": "ok"}), encoding="utf-8")
+            (tid_dir / "meta.json").symlink_to(target)
+            tree = base / "tree.txt"
+            tree.write_text("db/3ds/base/00040000FFF00100/meta.json\n", encoding="utf-8")
+
+            res = run_prepare(dsdb, tree, base / "out")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("symlink", res.stderr.lower())
+
+        # 3. Symlinked parent directory escaping clone root must be rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ext_dir = base / "external-tid"
+            ext_dir.mkdir()
+            (ext_dir / "meta.json").write_text(
+                json.dumps({"product_code": "CTR-P-S01E", "description": "ESCAPED_DIR"}),
+                encoding="utf-8",
+            )
+            dsdb = base / "3dsdb"
+            (dsdb / "db" / "3ds" / "base").mkdir(parents=True)
+            (dsdb / "db" / "3ds" / "base" / "00040000FFF00100").symlink_to(ext_dir)
+            tree = base / "tree.txt"
+            tree.write_text("db/3ds/base/00040000FFF00100/meta.json\n", encoding="utf-8")
+
+            for use_tree in (tree, None):
+                res = run_prepare(dsdb, use_tree, base / ("out_t" if use_tree else "out_w"))
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("symlink", res.stderr.lower())
+
+        # 4. Oversized meta.json (> 256 KiB) must be rejected.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dsdb = base / "3dsdb"
+            tid_dir = dsdb / "db" / "3ds" / "base" / "00040000FFF00100"
+            tid_dir.mkdir(parents=True)
+            huge_desc = "A" * (262_144 + 1024)
+            (tid_dir / "meta.json").write_text(
+                json.dumps({"product_code": "CTR-P-S01E", "description": huge_desc}),
+                encoding="utf-8",
+            )
+            tree = base / "tree.txt"
+            tree.write_text("db/3ds/base/00040000FFF00100/meta.json\n", encoding="utf-8")
+
+            res = run_prepare(dsdb, tree, base / "out")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("262144", res.stderr)
+
+        # 5. NUL-delimited tree list handles unrelated exotic filenames containing CR without failing.
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dsdb = base / "3dsdb"
+            tid_dir = dsdb / "db" / "3ds" / "base" / "00040000FFF00100"
+            tid_dir.mkdir(parents=True)
+            (tid_dir / "meta.json").write_text(
+                json.dumps({"product_code": "CTR-P-S01E", "description": "Valid entry."}),
+                encoding="utf-8",
+            )
+            tree = base / "tree-nul.bin"
+            tree.write_bytes(
+                b"db/3ds/other/weird\rname.txt\x00db/3ds/base/00040000FFF00100/meta.json\x00"
+            )
+            res = run_prepare(dsdb, tree, base / "out")
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

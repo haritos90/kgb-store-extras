@@ -10,7 +10,9 @@ import argparse
 import collections
 import importlib.util
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -45,6 +47,8 @@ FOLDER_PRIORITY = (
 FOLDER_RANK = {folder: idx for idx, folder in enumerate(FOLDER_PRIORITY)}
 META_PATH_RE = re.compile(r"^db/3ds/([^/]+)/([0-9A-F]{16})/meta\.json$")
 SHOT_PATH_RE = re.compile(r"^db/3ds/([^/]+)/([0-9A-F]{16})/screenshots/screenshot_([1-9]\d*)\.jpg$")
+TID_DIR_RE = re.compile(r"^db/3ds/([^/]+)/([0-9A-F]{16})$")
+MAX_META_JSON_BYTES = 262_144
 SOURCE_3DSDB = "3dsdb"
 DISAGREE_FLAG = build_shards.DISAGREE_FLAG
 LISTED_KINDS = build_shards.LISTED_KINDS
@@ -52,12 +56,68 @@ LISTED_KINDS = build_shards.LISTED_KINDS
 
 def _iter_tree_paths(dsdb_dir: Path, tree_list: Path | None) -> list[str]:
     if tree_list is not None:
-        raw = tree_list.read_text(encoding="utf-8")
+        raw_bytes = tree_list.read_bytes()
+        if b"\x00" in raw_bytes:
+            return [
+                entry.decode("utf-8", errors="surrogateescape")
+                for entry in raw_bytes.split(b"\x00")
+                if entry
+            ]
+        raw = raw_bytes.decode("utf-8")
         return [line.strip() for line in common.split_lf_lines(raw, context=str(tree_list)) if line.strip()]
     db_root = dsdb_dir / "db" / "3ds"
     if not db_root.is_dir():
         return []
-    return sorted(p.relative_to(dsdb_dir).as_posix() for p in db_root.rglob("*") if p.is_file())
+    paths: list[str] = []
+    for p in sorted(db_root.rglob("*")):
+        rel = p.relative_to(dsdb_dir).as_posix()
+        if p.is_symlink():
+            m_dir = TID_DIR_RE.match(rel)
+            if m_dir and m_dir.group(1) in FOLDER_RANK:
+                raise ValueError(f"refusing symlink directory in 3dsdb: {p}")
+            paths.append(rel)
+        elif p.is_file():
+            paths.append(rel)
+    return paths
+
+
+def _read_bounded_meta_json(
+    dsdb_dir: Path,
+    dsdb_root_real: Path,
+    folder: str,
+    tid: str,
+) -> bytes | None:
+    """Safely read `db/3ds/<folder>/<tid>/meta.json` rejecting symlinks, escapes, and oversized files."""
+    cur = dsdb_dir
+    st: os.stat_result | None = None
+    for part in ("db", "3ds", folder, tid, "meta.json"):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(st.st_mode):
+            raise ValueError(f"refusing symlink in 3dsdb path for {tid}: {cur}")
+    assert st is not None
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"refusing non-regular meta.json for {tid}: {cur}")
+    resolved = Path(os.path.realpath(cur))
+    if not resolved.is_relative_to(dsdb_root_real):
+        raise ValueError(f"meta.json for {tid} escapes 3dsdb root: {cur}")
+    if st.st_size > MAX_META_JSON_BYTES:
+        raise ValueError(f"meta.json for {tid} exceeds {MAX_META_JSON_BYTES} bytes ({st.st_size} bytes)")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(cur, flags)
+    try:
+        fh = os.fdopen(fd, "rb")
+    except Exception:
+        os.close(fd)
+        raise
+    with fh:
+        data = fh.read(MAX_META_JSON_BYTES + 1)
+    if len(data) > MAX_META_JSON_BYTES:
+        raise ValueError(f"meta.json for {tid} exceeds {MAX_META_JSON_BYTES} bytes")
+    return data
 
 
 def _contiguous_shot_count(nums: set[int]) -> int:
@@ -104,6 +164,7 @@ def prepare_catalogue(
                 shots_by_folder_tid[(folder, tid)].add(num)
                 shot_folders[tid].append(folder)
 
+    dsdb_root_real = Path(os.path.realpath(dsdb_dir))
     raw_base_url = f"https://raw.githubusercontent.com/ghost-land/3dsdb/{commit}/"
     titles_out: dict[str, dict] = {}
     manifest_titles: dict[str, list[dict]] = {}
@@ -127,10 +188,10 @@ def prepare_catalogue(
 
         meta_obj: dict | None = None
         if chosen_folder:
-            meta_path = dsdb_dir / "db" / "3ds" / chosen_folder / tid / "meta.json"
-            if meta_path.is_file():
+            raw_meta = _read_bounded_meta_json(dsdb_dir, dsdb_root_real, chosen_folder, tid)
+            if raw_meta is not None:
                 try:
-                    loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                    loaded = json.loads(raw_meta.decode("utf-8"))
                     if isinstance(loaded, dict):
                         meta_obj = loaded
                         matched_meta += 1

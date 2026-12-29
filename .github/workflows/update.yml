@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      changed: ${{ steps.build.outputs.changed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -36,8 +38,20 @@ jobs:
           python3 --version
           git --version
           curl --version | head -n 1
-          unzip -v | head -n 1
           openssl version
+      - name: Verify signing public key when publishing
+        env:
+          DO_PUBLISH: ${{ inputs.publish == true || github.event_name == 'schedule' }}
+          GIT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$DO_PUBLISH" = "true" ] && [ "$GIT_REF" = "refs/heads/main" ]; then
+            if [ -L store.pub ] || [ ! -f store.pub ]; then
+              echo "::error::store.pub is missing; commit the Ed25519 public key before publishing."
+              exit 1
+            fi
+            openssl pkey -pubin -in store.pub -noout
+          fi
       - name: Fetch upstream catalogs and databases
         run: |
           set -euo pipefail
@@ -45,40 +59,99 @@ jobs:
           rm -rf "$work"
           mkdir -p "$work/gametdb"
 
-          # 1. haritos90/3ds-games-info (games.tsv verified against its signed SHA-256).
-          GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --single-branch \
+          git_safe_opts=(-c core.symlinks=false -c protocol.allow=never -c protocol.https.allow=always)
+
+          # 1. haritos90/3ds-games-info (pinned table.pub fingerprint + signed games.sha256).
+          expected_3ds_pub_sha="a3347aed64aa5d051fee6520345872684f2b8a0690cc07987092feb32ab6a256"
+          GIT_TERMINAL_PROMPT=0 git "${git_safe_opts[@]}" clone --quiet --depth 1 --single-branch \
             https://github.com/haritos90/3ds-games-info.git "$work/3ds-games-info"
-          test -s "$work/3ds-games-info/games.tsv"
+          test ! -L "$work/3ds-games-info/table.pub" && test -f "$work/3ds-games-info/table.pub"
+          test ! -L "$work/3ds-games-info/games.tsv" && test -s "$work/3ds-games-info/games.tsv"
+          test ! -L "$work/3ds-games-info/games.sha256" && test -s "$work/3ds-games-info/games.sha256"
+          test ! -L "$work/3ds-games-info/games.sha256.sig" && test -s "$work/3ds-games-info/games.sha256.sig"
+          actual_3ds_pub_sha=$(openssl dgst -sha256 -r "$work/3ds-games-info/table.pub" | awk '{ print $1 }')
+          test "$actual_3ds_pub_sha" = "$expected_3ds_pub_sha"
           openssl pkeyutl -verify -pubin -inkey "$work/3ds-games-info/table.pub" -rawin \
             -in "$work/3ds-games-info/games.sha256" -sigfile "$work/3ds-games-info/games.sha256.sig"
-          expected_3ds_sha=$(head -n 1 "$work/3ds-games-info/games.sha256")
-          actual_3ds_sha=$(openssl dgst -sha256 -r "$work/3ds-games-info/games.tsv" | cut -d ' ' -f 1)
+          expected_3ds_sha=$(awk 'NR==1 { print $1 }' "$work/3ds-games-info/games.sha256")
+          printf '%s\n' "$expected_3ds_sha" | grep -Eq '^[0-9a-f]{64}$'
+          actual_3ds_sha=$(openssl dgst -sha256 -r "$work/3ds-games-info/games.tsv" | awk '{ print $1 }')
           test "$actual_3ds_sha" = "$expected_3ds_sha"
 
-          # 2. haritos90/retro-games-info (tables/nds.tsv, tables/dsi.tsv, and tables/*.tsv).
-          GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
+          # 2. haritos90/retro-games-info (pinned table.pub fingerprint + verify every table in tables/).
+          expected_retro_pub_sha="927747891373c22b4ab3ba764554bd97dc6270d03c35a121858248b64769bf55"
+          GIT_TERMINAL_PROMPT=0 git "${git_safe_opts[@]}" clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
             https://github.com/haritos90/retro-games-info.git "$work/retro-games-info"
           git -C "$work/retro-games-info" sparse-checkout set --no-cone \
             '/table.pub' '/tables/index.tsv' '/tables/index.tsv.sig' '/tables/*.tsv'
-          git -C "$work/retro-games-info" checkout --quiet HEAD
-          test -s "$work/retro-games-info/tables/nds.tsv"
-          test -s "$work/retro-games-info/tables/dsi.tsv"
+          GIT_TERMINAL_PROMPT=0 git -C "$work/retro-games-info" "${git_safe_opts[@]}" checkout --quiet HEAD
+          test ! -L "$work/retro-games-info/table.pub" && test -f "$work/retro-games-info/table.pub"
+          test ! -L "$work/retro-games-info/tables/index.tsv" && test -s "$work/retro-games-info/tables/index.tsv"
+          test ! -L "$work/retro-games-info/tables/index.tsv.sig" && test -s "$work/retro-games-info/tables/index.tsv.sig"
+          actual_retro_pub_sha=$(openssl dgst -sha256 -r "$work/retro-games-info/table.pub" | awk '{ print $1 }')
+          test "$actual_retro_pub_sha" = "$expected_retro_pub_sha"
           openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
             -in "$work/retro-games-info/tables/index.tsv" -sigfile "$work/retro-games-info/tables/index.tsv.sig"
-          for tbl in nds dsi; do
-            expected_tbl_sha=$(awk -F '\t' -v k="$tbl" '$1 == k { print $3; exit }' "$work/retro-games-info/tables/index.tsv")
-            test -n "$expected_tbl_sha"
-            actual_tbl_sha=$(openssl dgst -sha256 -r "$work/retro-games-info/tables/$tbl.tsv" | cut -d ' ' -f 1)
-            test "$actual_tbl_sha" = "$expected_tbl_sha"
-          done
+          python3 -I -B - "$work/retro-games-info/tables" <<'PY_RETRO'
+          import hashlib
+          import re
+          import stat
+          import sys
+          from pathlib import Path
 
-          # 3. ghost-land/3dsdb (blobless sparse meta.json checkout + tree scan for screenshots, zero image downloads).
-          GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
+          tables_dir = Path(sys.argv[1])
+          index_path = tables_dir / "index.tsv"
+          lines = index_path.read_text(encoding="utf-8").splitlines()
+          if not lines or lines[0] != "table\trows\tsha256\tbytes\tpacked":
+              raise SystemExit(f"unexpected retro tables/index.tsv header: {lines[:1]!r}")
+          expected: dict[str, tuple[str, int]] = {}
+          hex64 = re.compile(r"^[0-9a-f]{64}$")
+          name_re = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+          for lineno, line in enumerate(lines[1:], start=2):
+              cols = line.split("\t")
+              if len(cols) != 5:
+                  raise SystemExit(f"tables/index.tsv:{lineno}: expected 5 columns")
+              tbl, _rows, sha, raw_bytes_s, _packed = cols
+              if not name_re.match(tbl) or not hex64.match(sha) or not raw_bytes_s.isdigit():
+                  raise SystemExit(f"tables/index.tsv:{lineno}: invalid row {line!r}")
+              if tbl in expected:
+                  raise SystemExit(f"tables/index.tsv:{lineno}: duplicate table {tbl!r}")
+              expected[tbl] = (sha, int(raw_bytes_s))
+          for req in ("nds", "dsi"):
+              if req not in expected:
+                  raise SystemExit(f"tables/index.tsv missing required table {req!r}")
+          checked = 0
+          for entry in sorted(tables_dir.iterdir(), key=lambda p: p.name):
+              if entry.name in ("index.tsv", "index.tsv.sig"):
+                  continue
+              st = entry.lstat()
+              if not stat.S_ISREG(st.st_mode):
+                  raise SystemExit(f"non-regular entry under retro tables/: {entry.name!r}")
+              if not entry.name.endswith(".tsv"):
+                  raise SystemExit(f"unexpected non-.tsv file under retro tables/: {entry.name!r}")
+              tbl = entry.name[:-4]
+              if tbl not in expected:
+                  raise SystemExit(f"unlisted table file under retro tables/: {entry.name!r}")
+              want_sha, want_bytes = expected[tbl]
+              data = entry.read_bytes()
+              if len(data) != want_bytes:
+                  raise SystemExit(f"{entry.name}: size {len(data)} != {want_bytes}")
+              got_sha = hashlib.sha256(data).hexdigest()
+              if got_sha != want_sha:
+                  raise SystemExit(f"{entry.name}: sha256 {got_sha} != {want_sha}")
+              checked += 1
+          if checked != len(expected):
+              raise SystemExit(f"verified {checked} retro tables != {len(expected)} listed in index.tsv")
+          print(f"Verified all {checked} retro-games-info tables against signed index.tsv")
+          PY_RETRO
+
+          # 3. ghost-land/3dsdb (blobless sparse meta.json checkout + NUL tree scan, zero image downloads).
+          GIT_TERMINAL_PROMPT=0 git "${git_safe_opts[@]}" clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
             https://github.com/ghost-land/3dsdb.git "$work/3dsdb"
           dsdb_commit=$(git -C "$work/3dsdb" rev-parse HEAD)
           printf '%s\n' "$dsdb_commit" | grep -Eq '^[0-9a-f]{40}$'
           printf '%s\n' "$dsdb_commit" > "$work/3dsdb.commit"
-          git -C "$work/3dsdb" -c core.quotepath=false ls-tree -r --name-only HEAD -- db/3ds > "$work/3dsdb-tree.txt"
+          git -C "$work/3dsdb" -c core.quotepath=false ls-tree -r -z --name-only HEAD -- db/3ds > "$work/3dsdb-tree.txt"
           test -s "$work/3dsdb-tree.txt"
           git -C "$work/3dsdb" sparse-checkout set --no-cone \
             '/db/3ds/base/*/meta.json' \
@@ -88,7 +161,7 @@ jobs:
             '/db/3ds/region-free/*/meta.json' \
             '/db/3ds/unknown-other/*/meta.json' \
             '/db/3ds/virtual-console/*/meta.json'
-          git -C "$work/3dsdb" checkout --quiet HEAD
+          GIT_TERMINAL_PROMPT=0 git -C "$work/3dsdb" "${git_safe_opts[@]}" checkout --quiet HEAD
           python3 -I -B scripts/prepare_3dsdb.py \
             --3dsdb-dir "$work/3dsdb" \
             --tree-list "$work/3dsdb-tree.txt" \
@@ -97,23 +170,63 @@ jobs:
             --out-games-json "$work/games.json" \
             --out-media-manifest "$work/media-manifest.json"
 
-          # 4. GameTDB XML databases unpacked cleanly from zip archives.
+          # 4. GameTDB XML databases fetched strictly over HTTPS with bounded zip extraction.
           fetch_gametdb() {
             local zip_name=$1 xml_name=$2
             local zip_path="$work/gametdb/$zip_name"
             local xml_path="$work/gametdb/$xml_name"
-            curl --fail --silent --show-error --location --retry 3 --retry-delay 5 --max-time 180 \
+            curl --fail --silent --show-error --location \
+              --proto '=https' --proto-redir '=https' \
+              --max-filesize 33554432 \
+              --retry 3 --retry-delay 5 --max-time 180 \
               --user-agent 'kgb-store-extras-build/1.0' \
               -o "$zip_path.part" "https://www.gametdb.com/$zip_name"
+            test ! -L "$zip_path.part" && test -s "$zip_path.part"
+            test "$(wc -c < "$zip_path.part")" -le 33554432
             mv "$zip_path.part" "$zip_path"
-            unzip -tq "$zip_path"
-            unzip -p "$zip_path" "$xml_name" > "$xml_path.part"
+            python3 -I -B - "$zip_path" "$xml_name" "$xml_path.part" <<'PY_GAMETDB'
+            import sys
+            import zipfile
+            from pathlib import Path
+
+            zip_path, xml_name, out_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+            MAX_XML_BYTES = 32 * 1024 * 1024
+            if "/" in xml_name or "\\" in xml_name or ".." in xml_name or not xml_name.endswith(".xml"):
+                raise SystemExit(f"unsafe xml_name: {xml_name!r}")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                infos = zf.infolist()
+                if len(infos) != 1:
+                    raise SystemExit(f"{zip_path}: expected 1 zip member, got {len(infos)}")
+                info = infos[0]
+                if info.is_dir() or info.filename != xml_name:
+                    raise SystemExit(f"{zip_path}: unexpected zip member {info.filename!r} (expected {xml_name!r})")
+                if info.filename.startswith(("/", "\\")) or ".." in Path(info.filename).parts:
+                    raise SystemExit(f"{zip_path}: unsafe zip member path {info.filename!r}")
+                if info.file_size <= 0 or info.file_size > MAX_XML_BYTES:
+                    raise SystemExit(f"{zip_path}: declared uncompressed size {info.file_size} exceeds bounds")
+                unix_mode = (info.external_attr >> 16) & 0o170000
+                if unix_mode == 0o120000:
+                    raise SystemExit(f"{zip_path}: symlink zip member forbidden")
+                total = 0
+                with zf.open(info, "r") as src, out_path.open("wb") as dst:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_XML_BYTES:
+                            raise SystemExit(f"{zip_path}: decompressed XML exceeds {MAX_XML_BYTES} bytes")
+                        dst.write(chunk)
+                if total == 0:
+                    raise SystemExit(f"{zip_path}: extracted XML is empty")
+          PY_GAMETDB
             test -s "$xml_path.part"
             mv "$xml_path.part" "$xml_path"
           }
           fetch_gametdb 3dstdb.zip 3dstdb.xml
           fetch_gametdb dstdb.zip dstdb.xml
       - name: Build shards, collections, and store index
+        id: build
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/upstream"
@@ -145,7 +258,7 @@ jobs:
 
           signed_at=$(date -u +%s)
           prev_signed_at=""
-          if [ -f store.index.tsv ]; then
+          if [ ! -L store.index.tsv ] && [ -f store.index.tsv ]; then
             prev_signed_at=$(awk -F '\t' '$1 == "meta" && $2 == "signed_at" { print $3; exit }' store.index.tsv)
             if printf '%s\n' "$prev_signed_at" | grep -Eq '^[1-9][0-9]*$'; then
               if [ "$signed_at" -le "$prev_signed_at" ]; then
@@ -161,8 +274,9 @@ jobs:
             --3dsdb-commit "$dsdb_commit" \
             --out out/store.index.tsv
 
-          # Reuse previous signed_at when no artifact or 3dsdb commit changed so publish is a no-op.
-          if [ -f store.index.tsv ] && [ -n "$prev_signed_at" ]; then
+          # Reuse previous signed_at and skip sign/publish when artifacts, commit, and signature are unchanged.
+          changed=true
+          if [ ! -L store.index.tsv ] && [ -f store.index.tsv ] && [ ! -L store.index.tsv.sig ] && [ -f store.index.tsv.sig ] && [ -n "$prev_signed_at" ]; then
             awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' store.index.tsv > "$work/prev.index.nostamp"
             awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' out/store.index.tsv > "$work/new.index.nostamp"
             if cmp -s "$work/prev.index.nostamp" "$work/new.index.nostamp"; then
@@ -170,8 +284,14 @@ jobs:
                 --data-dir out \
                 --3dsdb-commit "$dsdb_commit" \
                 --out out/store.index.tsv
+              if cmp -s store.index.tsv out/store.index.tsv && [ ! -L store.pub ] && [ -f store.pub ] && \
+                openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig >/dev/null 2>&1; then
+                changed=false
+              fi
             fi
           fi
+          printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
+          echo "store.index.tsv changed=$changed"
       - name: Verify built outputs
         run: |
           set -euo pipefail
@@ -209,7 +329,7 @@ jobs:
 
   sign:
     needs: build
-    if: inputs.publish == true || github.event_name == 'schedule'
+    if: (inputs.publish == true || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && needs.build.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
@@ -220,31 +340,199 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          sparse-checkout: store.pub
+          sparse-checkout: /store.pub
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: store-extras-index
           path: out
-      - name: Sign and verify store.index.tsv
+      - name: Validate, sign, and verify store.index.tsv
         env:
           SIGNING_KEY: ${{ secrets.STORE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          if [ ! -f store.pub ]; then
+          if [ -L store.pub ] || [ ! -f store.pub ]; then
             echo "::error::store.pub is missing; commit the Ed25519 public key before publishing."
             exit 1
           fi
+          openssl pkey -pubin -in store.pub -noout
           if [ -z "$SIGNING_KEY" ]; then
             echo "::error::The STORE_SIGNING_KEY secret is missing, and store artifacts are published only with their signature."
             exit 1
           fi
-          test -s out/store.index.tsv
+          if [ -L out/store.index.tsv ] || [ ! -f out/store.index.tsv ]; then
+            echo "::error::out/store.index.tsv is missing or not a regular file."
+            exit 1
+          fi
+          python3 -I -B - <<'PY_SIGN_VALIDATE'
+          import re
+          import stat
+          from pathlib import Path
+
+          out_dir = Path("out")
+          if not stat.S_ISDIR(out_dir.lstat().st_mode):
+              raise SystemExit("out is not a regular directory")
+          entries = sorted(out_dir.iterdir(), key=lambda p: p.name)
+          if [p.name for p in entries] != ["store.index.tsv"]:
+              raise SystemExit(f"unexpected files under out/: {[p.name for p in entries]!r}")
+
+          idx = out_dir / "store.index.tsv"
+          st = idx.lstat()
+          if not stat.S_ISREG(st.st_mode):
+              raise SystemExit("out/store.index.tsv is not a regular file")
+          if st.st_size < 1 or st.st_size > 65_536:
+              raise SystemExit(f"out/store.index.tsv size {st.st_size} out of bounds 1..=65536")
+          raw = idx.read_bytes()
+          if len(raw) < 1 or len(raw) > 65_536:
+              raise SystemExit(f"out/store.index.tsv read length {len(raw)} out of bounds")
+          try:
+              text = raw.decode("utf-8")
+          except UnicodeDecodeError as err:
+              raise SystemExit(f"out/store.index.tsv invalid UTF-8: {err}") from None
+          if "\r" in text or "\x00" in text or not text.endswith("\n"):
+              raise SystemExit("out/store.index.tsv must be LF-only without NUL bytes")
+
+          lines = text.split("\n")[:-1]
+          header = "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra"
+          if not lines or lines[0] != header:
+              raise SystemExit(f"out/store.index.tsv header mismatch: {lines[:1]!r}")
+
+          sec_order = {"meta": 0, "desc": 1, "shots": 2, "collections": 3, "ranks": 4}
+          uint_re = re.compile(r"^(?:0|[1-9][0-9]*)$")
+          pos_re = re.compile(r"^[1-9][0-9]*$")
+          hex64_re = re.compile(r"^[0-9a-f]{64}$")
+          commit_re = re.compile(r"^[0-9a-f]{40}$")
+          slug_re = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+          dsdb_tpl = (
+              "https://raw.githubusercontent.com/ghost-land/3dsdb/"
+              "{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg"
+          )
+          u32_max = 0xFFFF_FFFF
+          u64_max = 0xFFFF_FFFF_FFFF_FFFF
+
+          def parse_uint(val: str, max_v: int, label: str, min_v: int = 0) -> int:
+              if not uint_re.match(val):
+                  raise SystemExit(f"{label}: non-canonical integer {val!r}")
+              n = int(val)
+              if n < min_v or n > max_v:
+                  raise SystemExit(f"{label}: integer {n} out of bounds {min_v}..={max_v}")
+              return n
+
+          def parse_extra(extra: str, allowed_keys: set[str], lineno: int) -> dict[str, str]:
+              if not extra:
+                  raise SystemExit(f"store.index.tsv:{lineno}: empty extra column")
+              pairs: dict[str, str] = {}
+              for item in extra.split(";"):
+                  if "=" not in item:
+                      raise SystemExit(f"store.index.tsv:{lineno}: malformed extra {item!r}")
+                  k, v = item.split("=", 1)
+                  if not k or not v or k in pairs or k not in allowed_keys:
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid or duplicate extra key {k!r}")
+                  pairs[k] = v
+              return pairs
+
+          seen_meta: set[str] = set()
+          prev_sec = -1
+          prev_plat: dict[str, str] = {}
+          seen_collections = False
+          artifact_rows = 0
+
+          for lineno, line in enumerate(lines[1:], start=2):
+              cols = line.split("\t")
+              if len(cols) != 7:
+                  raise SystemExit(f"store.index.tsv:{lineno}: expected 7 columns, got {len(cols)}")
+              kind, key, sha_or_val, raw_s, packed_s, count_s, extra = cols
+              if kind not in sec_order:
+                  raise SystemExit(f"store.index.tsv:{lineno}: unknown kind {kind!r}")
+              sec = sec_order[kind]
+              if sec < prev_sec:
+                  raise SystemExit(f"store.index.tsv:{lineno}: section {kind!r} out of order")
+              prev_sec = sec
+              parse_uint(raw_s, u64_max, f"line {lineno} raw_bytes")
+              parse_uint(packed_s, u64_max, f"line {lineno} packed_bytes")
+              parse_uint(count_s, u32_max, f"line {lineno} count")
+
+              if kind == "meta":
+                  if (raw_s, packed_s, count_s) != ("0", "0", "0"):
+                      raise SystemExit(f"store.index.tsv:{lineno}: meta numeric columns must be 0")
+                  if key in seen_meta:
+                      raise SystemExit(f"store.index.tsv:{lineno}: duplicate meta key {key!r}")
+                  seen_meta.add(key)
+                  if key == "schema_version":
+                      if sha_or_val != "1" or extra != "":
+                          raise SystemExit(f"store.index.tsv:{lineno}: invalid schema_version")
+                  elif key == "signed_at":
+                      if not pos_re.match(sha_or_val) or int(sha_or_val) > u64_max or extra != "":
+                          raise SystemExit(f"store.index.tsv:{lineno}: invalid signed_at {sha_or_val!r}")
+                  elif key == "3dsdb_commit":
+                      if not commit_re.match(sha_or_val) or extra not in ("", dsdb_tpl):
+                          raise SystemExit(f"store.index.tsv:{lineno}: invalid 3dsdb_commit row")
+                  else:
+                      raise SystemExit(f"store.index.tsv:{lineno}: unsupported meta key {key!r}")
+              elif kind == "desc":
+                  if not slug_re.match(key):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid desc platform {key!r}")
+                  if prev_plat.get(kind, "") >= key:
+                      raise SystemExit(f"store.index.tsv:{lineno}: desc platform {key!r} not ascending")
+                  prev_plat[kind] = key
+                  if not hex64_re.match(sha_or_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid desc sha256")
+                  pairs = parse_extra(extra, {"shards", "max_raw", "max_z", "with_desc", "with_shots"}, lineno)
+                  if parse_uint(pairs.get("shards", ""), u32_max, f"line {lineno} shards") != 256:
+                      raise SystemExit(f"store.index.tsv:{lineno}: shards must be 256")
+                  parse_uint(pairs.get("max_raw", ""), 32_768, f"line {lineno} max_raw")
+                  parse_uint(pairs.get("max_z", ""), 16_384, f"line {lineno} max_z")
+                  if "with_desc" in pairs:
+                      parse_uint(pairs["with_desc"], u32_max, f"line {lineno} with_desc")
+                  if "with_shots" in pairs:
+                      parse_uint(pairs["with_shots"], u32_max, f"line {lineno} with_shots")
+                  artifact_rows += 1
+              elif kind in ("shots", "ranks"):
+                  if not slug_re.match(key):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid {kind} platform {key!r}")
+                  if prev_plat.get(kind, "") >= key:
+                      raise SystemExit(f"store.index.tsv:{lineno}: {kind} platform {key!r} not ascending")
+                  prev_plat[kind] = key
+                  if not hex64_re.match(sha_or_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid {kind} sha256")
+                  pairs = parse_extra(extra, {"packed_sha256", "path"}, lineno)
+                  expected_path = f"{kind}/{key}.{kind}.tsv.gz"
+                  if pairs.get("path") != expected_path:
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid path {pairs.get('path')!r}")
+                  if not hex64_re.match(pairs.get("packed_sha256", "")):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid packed_sha256")
+                  artifact_rows += 1
+              elif kind == "collections":
+                  if key != "all" or seen_collections:
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid or duplicate collections row")
+                  seen_collections = True
+                  if not hex64_re.match(sha_or_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections sha256")
+                  pairs = parse_extra(extra, {"entries", "packed_sha256", "path"}, lineno)
+                  if pairs.get("path") != "collections.tsv.gz":
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections path")
+                  if not hex64_re.match(pairs.get("packed_sha256", "")):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections packed_sha256")
+                  if "entries" in pairs:
+                      parse_uint(pairs["entries"], 8_192, f"line {lineno} entries")
+                  artifact_rows += 1
+
+          if seen_meta != {"schema_version", "signed_at", "3dsdb_commit"}:
+              raise SystemExit(f"out/store.index.tsv missing required meta rows: {sorted(seen_meta)!r}")
+          if artifact_rows == 0:
+              raise SystemExit("out/store.index.tsv contains zero artifact rows")
+          PY_SIGN_VALIDATE
+          rm -f out/store.index.tsv.sig
           key="$RUNNER_TEMP/signing.pem"
-          trap 'rm -f "$key"' EXIT
+          sig_part="$RUNNER_TEMP/store.index.tsv.sig.part"
+          trap 'rm -f "$key" "$sig_part"' EXIT
           (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
-          openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.tsv -out out/store.index.tsv.sig
-          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile out/store.index.tsv.sig
+          openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.tsv -out "$sig_part"
+          rm -f "$key"
+          test "$(wc -c < "$sig_part")" -eq 64
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile "$sig_part"
+          mv "$sig_part" out/store.index.tsv.sig
+          test "$(wc -c < out/store.index.tsv.sig)" -eq 64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: store-extras-signature
@@ -254,13 +542,15 @@ jobs:
 
   publish:
     needs: [build, sign]
-    if: inputs.publish == true || github.event_name == 'schedule'
+    if: (inputs.publish == true || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && needs.build.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: store-extras-bundle
@@ -269,16 +559,173 @@ jobs:
         with:
           name: store-extras-signature
           path: out
-      - name: Install and verify signed store artifacts
+      - name: Verify signed bundle and install artifacts
         run: |
           set -euo pipefail
-          if [ ! -f store.pub ]; then
+          if [ -L store.pub ] || [ ! -f store.pub ]; then
             echo "::error::store.pub is missing; refusing to publish unsigned store artifacts."
             exit 1
           fi
-          test -s out/store.index.tsv
-          test -s out/store.index.tsv.sig
+          if [ -L out/store.index.tsv ] || [ ! -f out/store.index.tsv ] || [ -L out/store.index.tsv.sig ] || [ ! -f out/store.index.tsv.sig ]; then
+            echo "::error::Missing or non-regular out/store.index.tsv or out/store.index.tsv.sig."
+            exit 1
+          fi
+          test "$(wc -c < out/store.index.tsv.sig)" -eq 64
           openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile out/store.index.tsv.sig
+          python3 -I -B - <<'PY_VERIFY_BUNDLE'
+          import gzip
+          import hashlib
+          import io
+          import os
+          import re
+          import stat
+          from pathlib import Path
+
+          out_dir = Path("out")
+          if not stat.S_ISDIR(out_dir.lstat().st_mode):
+              raise SystemExit("out is not a regular directory")
+
+          actual_files: set[str] = set()
+          actual_dirs: set[str] = set()
+          for dirpath, dirnames, filenames in os.walk(out_dir, followlinks=False):
+              cur = Path(dirpath)
+              for name in dirnames:
+                  p = cur / name
+                  st = p.lstat()
+                  if not stat.S_ISDIR(st.st_mode):
+                      raise SystemExit(f"non-directory or symlink entry under out/: {p}")
+                  actual_dirs.add(p.relative_to(out_dir).as_posix())
+              for name in filenames:
+                  p = cur / name
+                  st = p.lstat()
+                  if not stat.S_ISREG(st.st_mode):
+                      raise SystemExit(f"non-regular or symlink file under out/: {p}")
+                  actual_files.add(p.relative_to(out_dir).as_posix())
+
+          idx_path = out_dir / "store.index.tsv"
+          sig_path = out_dir / "store.index.tsv.sig"
+          if idx_path.lstat().st_size > 65_536 or sig_path.lstat().st_size != 64:
+              raise SystemExit("invalid store.index.tsv or signature size")
+          lines = idx_path.read_text(encoding="utf-8").splitlines()
+          if not lines or lines[0] != "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra":
+              raise SystemExit("invalid store.index.tsv header")
+
+          hex64_re = re.compile(r"^[0-9a-f]{64}$")
+          slug_re = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
+          expected_files: set[str] = {"store.index.tsv", "store.index.tsv.sig"}
+          expected_dirs: set[str] = set()
+
+          def parse_extra(extra: str) -> dict[str, str]:
+              out: dict[str, str] = {}
+              for item in extra.split(";"):
+                  k, v = item.split("=", 1)
+                  if k in out:
+                      raise SystemExit(f"duplicate extra key {k!r}")
+                  out[k] = v
+              return out
+
+          def verify_gzip_file(path: Path, raw_sha: str, raw_bytes: int, packed_sha: str, packed_bytes: int) -> None:
+              st = path.lstat()
+              if not stat.S_ISREG(st.st_mode):
+                  raise SystemExit(f"{path}: not a regular file")
+              if st.st_size != packed_bytes or packed_bytes > 262_144 or raw_bytes > 1_048_576:
+                  raise SystemExit(f"{path}: size mismatch or out of bounds")
+              packed = path.read_bytes()
+              if len(packed) != packed_bytes or hashlib.sha256(packed).hexdigest() != packed_sha:
+                  raise SystemExit(f"{path}: packed sha256 or byte size mismatch")
+              with gzip.GzipFile(fileobj=io.BytesIO(packed), mode="rb") as gz:
+                  raw = gz.read(raw_bytes + 1)
+              if len(raw) != raw_bytes or hashlib.sha256(raw).hexdigest() != raw_sha:
+                  raise SystemExit(f"{path}: decompressed sha256 or byte size mismatch")
+
+          for lineno, line in enumerate(lines[1:], start=2):
+              cols = line.split("\t")
+              if len(cols) != 7:
+                  raise SystemExit(f"store.index.tsv:{lineno}: expected 7 columns")
+              kind, key, sha_val, raw_s, packed_s, count_s, extra = cols
+              if kind == "meta":
+                  continue
+              if kind == "desc":
+                  if not slug_re.match(key) or not hex64_re.match(sha_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid desc row")
+                  manifest_rel = f"desc/{key}/manifest.tsv"
+                  manifest_path = out_dir / manifest_rel
+                  if not manifest_path.exists() or not stat.S_ISREG(manifest_path.lstat().st_mode):
+                      raise SystemExit(f"missing or non-regular {manifest_path}")
+                  m_bytes = manifest_path.read_bytes()
+                  if len(m_bytes) > 65_536 or hashlib.sha256(m_bytes).hexdigest() != sha_val:
+                      raise SystemExit(f"{manifest_path}: manifest sha256 or size mismatch")
+                  m_lines = m_bytes.decode("utf-8").splitlines()
+                  if len(m_lines) != 257 or m_lines[0] != "shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256":
+                      raise SystemExit(f"{manifest_path}: invalid 256-row manifest structure")
+                  expected_dirs.update({"desc", f"desc/{key}"})
+                  expected_files.add(manifest_rel)
+                  sum_raw = 0
+                  sum_z = 0
+                  sum_keys = 0
+                  for idx, mline in enumerate(m_lines[1:]):
+                      mcols = mline.split("\t")
+                      if len(mcols) != 6 or mcols[0] != f"{idx:02x}" or not hex64_re.match(mcols[5]):
+                          raise SystemExit(f"{manifest_path}: invalid shard row {idx}")
+                      s_raw, s_z, s_keys = int(mcols[1]), int(mcols[2]), int(mcols[3])
+                      shard_rel = f"desc/{key}/{idx:02x}.z"
+                      shard_path = out_dir / shard_rel
+                      if not shard_path.exists() or not stat.S_ISREG(shard_path.lstat().st_mode):
+                          raise SystemExit(f"missing or non-regular shard {shard_path}")
+                      blob = shard_path.read_bytes()
+                      if len(blob) != s_z or hashlib.sha256(blob).hexdigest() != mcols[5]:
+                          raise SystemExit(f"{shard_path}: shard size or sha256 mismatch")
+                      expected_files.add(shard_rel)
+                      sum_raw += s_raw
+                      sum_z += s_z
+                      sum_keys += s_keys
+                  if (sum_raw, sum_z, sum_keys) != (int(raw_s), int(packed_s), int(count_s)):
+                      raise SystemExit(f"{manifest_path}: aggregate totals disagree with store.index.tsv")
+              elif kind == "shots":
+                  if not slug_re.match(key) or not hex64_re.match(sha_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid shots row")
+                  pairs = parse_extra(extra)
+                  rel = f"shots/{key}.shots.tsv.gz"
+                  if pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid shots extra")
+                  expected_dirs.add("shots")
+                  expected_files.add(rel)
+                  verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
+              elif kind == "collections":
+                  if key != "all" or not hex64_re.match(sha_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections row")
+                  pairs = parse_extra(extra)
+                  if pairs.get("path") != "collections.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections extra")
+                  expected_files.add("collections.tsv.gz")
+                  verify_gzip_file(
+                      out_dir / "collections.tsv.gz",
+                      sha_val,
+                      int(raw_s),
+                      pairs["packed_sha256"],
+                      int(packed_s),
+                  )
+              elif kind == "ranks":
+                  if not slug_re.match(key) or not hex64_re.match(sha_val):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid ranks row")
+                  pairs = parse_extra(extra)
+                  rel = f"ranks/{key}.ranks.tsv.gz"
+                  if pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
+                      raise SystemExit(f"store.index.tsv:{lineno}: invalid ranks extra")
+                  verify_gzip_file(Path(rel), sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
+              else:
+                  raise SystemExit(f"store.index.tsv:{lineno}: unexpected kind {kind!r}")
+
+          if actual_files != expected_files:
+              extra_f = sorted(actual_files - expected_files)
+              missing_f = sorted(expected_files - actual_files)
+              raise SystemExit(f"out/ file set mismatch: extra={extra_f!r} missing={missing_f!r}")
+          if actual_dirs != expected_dirs:
+              extra_d = sorted(actual_dirs - expected_dirs)
+              missing_d = sorted(expected_dirs - actual_dirs)
+              raise SystemExit(f"out/ directory set mismatch: extra={extra_d!r} missing={missing_d!r}")
+          print(f"Verified exact signed bundle ({len(expected_files)} files, zero extra entries)")
+          PY_VERIFY_BUNDLE
           rm -rf desc shots
           cp -R out/desc desc
           cp -R out/shots shots
@@ -294,22 +741,30 @@ jobs:
             --3dsdb-commit "$dsdb_commit" \
             --out "$RUNNER_TEMP/verify.store.index.tsv"
           cmp -s store.index.tsv "$RUNNER_TEMP/verify.store.index.tsv"
-      - name: Install ruff
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet ruff==0.17.6
-          printf '%s\n' "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-      - name: Verify repository and test suite
-        run: bash tests/run.sh
-      - name: Commit and push when artifacts changed
+      - name: Stage artifacts and run offline verification suite
         run: |
           set -euo pipefail
-          if [ -z "$(git status --porcelain -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig)" ]; then
+          git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig
+          for suite in test_prepare_3dsdb.py test_shards.py test_collections.py test_index.py test_hygiene.py; do
+            python3 -I -B "tests/$suite"
+          done
+          python3 -I -B scripts/validate_collections.py --collections-dir collections --audit-dir audit
+      - name: Commit and push when artifacts changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if git diff --cached --quiet -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig; then
             echo "Store artifacts are unchanged."
             exit 0
           fi
-          git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig
           git -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -q -m 'chore(data): update signed store extras from upstream catalogs'
-          git push
+          auth_b64=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          GIT_TERMINAL_PROMPT=0 \
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth_b64" \
+            git -c protocol.allow=never -c protocol.https.allow=always \
+            push origin HEAD:refs/heads/main
