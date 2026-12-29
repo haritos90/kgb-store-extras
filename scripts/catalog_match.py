@@ -1,7 +1,6 @@
 """Read-only catalog loading, title normalization, and seed-table matching helpers."""
 
 import datetime
-import gzip
 import importlib.util
 import re
 import sys
@@ -35,7 +34,22 @@ NOISE_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 PAREN_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
-YEAR_RE = re.compile(r"^(19[7-9]\d|20\d\d)$")
+YEAR_RE = re.compile(r"^(19[7-9][0-9]|20[0-9][0-9])$")
+
+MAX_CATALOG_PACKED_BYTES = 4 * 1024 * 1024
+MAX_CATALOG_RAW_BYTES = 16 * 1024 * 1024
+MAX_RELEASE_DAYS = (datetime.date(v2.MAX_YEAR, 12, 31) - datetime.date(v2.MIN_YEAR, 1, 1)).days
+
+GENRE_ALIASES: dict[str, str] = {
+    "role_playing": "rpg",
+    "role-playing": "rpg",
+    "driving": "racing",
+    "shmup": "shooter",
+    "rhythm": "music",
+    "tactical": "strategy",
+    "life": "lifestyle",
+    "card": "board",
+}
 
 SALES_IR_HEADER = [
     "platform",
@@ -97,17 +111,18 @@ class MoodTagRule:
 
 def strip_display_title(raw_name: str) -> str:
     """Strip No-Intro/Redump parenthetical region/rev tags and normalize `, The`."""
-    base = PAREN_RE.sub("", raw_name).strip()
+    cleaned = "".join(ch for ch in (raw_name or "") if not common.is_disallowed_text_char(ch))
+    base = PAREN_RE.sub("", cleaned).strip()
     if not base:
-        base = raw_name.strip()
-    # Normalize trailing ', The' or ', A' article inversions (e.g. 'Legend of Zelda, The - ...').
-    base = re.sub(r"^([^,-]+),\s*The(?=\s*[-:]|\s*$)", r"The \1", base)
-    base = re.sub(r"^([^,-]+),\s*A(?=\s*[-:]|\s*$)", r"A \1", base)
+        base = cleaned.strip()
+    # Normalize trailing ', The' or ', A' article inversions.
+    base = re.sub(r"^([^,]+),\s*The(?=\s*[-:]|\s*$)", r"The \1", base)
+    base = re.sub(r"^([^,]+),\s*A(?=\s*[-:]|\s*$)", r"A \1", base)
     base = re.sub(r"[™®©℠<>]", "", base)
     base = re.sub(r"\s+", " ", base).strip()
     if len(base) > v2.MAX_HUB_TITLE_LEN:
         base = common.truncate_utf8(base, v2.MAX_HUB_TITLE_LEN).rstrip(" -:,")
-    return base
+    return base if common.has_visible_ink(base) else ""
 
 
 def normalize_title(name: str) -> str:
@@ -144,17 +159,36 @@ def _extract_stem3(product_or_code: str) -> str:
 
 
 def _read_text_maybe_gz(path: Path) -> str:
+    st = path.stat()
     if path.suffix == ".gz":
-        return gzip.decompress(path.read_bytes()).decode("utf-8")
-    return path.read_text(encoding="utf-8")
+        if st.st_size > MAX_CATALOG_PACKED_BYTES:
+            raise ValueError(f"{path}: compressed size {st.st_size} exceeds limit {MAX_CATALOG_PACKED_BYTES}")
+        packed = path.read_bytes()
+        raw = common.verify_gzip_stream(
+            packed,
+            max_packed=MAX_CATALOG_PACKED_BYTES,
+            max_raw=MAX_CATALOG_RAW_BYTES,
+            context=str(path),
+        )
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as err:
+            raise ValueError(f"{path}: invalid UTF-8: {err}") from None
+    if st.st_size > MAX_CATALOG_RAW_BYTES:
+        raise ValueError(f"{path}: size {st.st_size} exceeds limit {MAX_CATALOG_RAW_BYTES}")
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise ValueError(f"{path}: invalid UTF-8: {err}") from None
 
 
 def _clean_publisher(raw: str) -> str:
-    cleaned = re.sub(r"[™®©℠<>]", "", raw or "").strip()
+    cleaned = "".join(ch for ch in (raw or "") if not common.is_disallowed_text_char(ch))
+    cleaned = re.sub(r"[™®©℠<>]", "", cleaned).strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
     if len(cleaned) > v2.MAX_HUB_PUBLISHER_LEN:
         cleaned = common.truncate_utf8(cleaned, v2.MAX_HUB_PUBLISHER_LEN).rstrip(" ,.")
-    return cleaned
+    return cleaned if common.has_visible_ink(cleaned) else ""
 
 
 def _clean_genres(raw: str) -> str:
@@ -163,7 +197,8 @@ def _clean_genres(raw: str) -> str:
     tokens: list[str] = []
     for part in re.split(r"[|,;/]+", raw.lower()):
         slug = re.sub(r"[^a-z0-9_-]+", "_", part.strip()).strip("_-")
-        if slug and slug not in tokens:
+        slug = GENRE_ALIASES.get(slug, slug)
+        if slug in v2.ALLOWED_HUB_GENRES and slug not in tokens:
             tokens.append(slug)
     out = "|".join(tokens)
     while len(out) > v2.MAX_HUB_GENRES_LEN and tokens:
@@ -190,15 +225,17 @@ def load_3ds_catalog(games_tsv: Path) -> list[CatalogItem]:
             continue
         tid = row.get("title", "").strip().upper()
         name = row.get("name", "").strip()
-        if not tid or not name:
+        clean_name = strip_display_title(name)
+        if not tid or not clean_name:
             continue
         year: int | None = None
         rel = row.get("released", "").strip()
-        if rel.isdigit():
+        if rel.isascii() and rel.isdigit():
             days = int(rel)
-            dt = datetime.date(1970, 1, 1) + datetime.timedelta(days=days)
-            if v2.MIN_YEAR <= dt.year <= v2.MAX_YEAR:
-                year = dt.year
+            if 0 <= days <= MAX_RELEASE_DAYS:
+                dt = datetime.date(1970, 1, 1) + datetime.timedelta(days=days)
+                if v2.MIN_YEAR <= dt.year <= v2.MAX_YEAR:
+                    year = dt.year
         prod = row.get("product", "").strip()
         region_letter = prod[-1:].upper() if len(prod.split("-")) == 3 else ""
         region = {
@@ -219,7 +256,7 @@ def load_3ds_catalog(games_tsv: Path) -> list[CatalogItem]:
                 platform="3ds",
                 key=tid,
                 name=name,
-                clean_name=strip_display_title(name),
+                clean_name=clean_name,
                 norm_name=normalize_title(name),
                 stem3=_extract_stem3(prod),
                 region=region,
@@ -256,13 +293,18 @@ def load_retro_catalog(platform: str, table_path: Path) -> list[CatalogItem]:
         row = dict(zip(header, cols))
         key = row.get(key_col, "").strip()
         name = row.get("name", "").strip()
-        if not key or not name or key in seen:
+        clean_name = strip_display_title(name)
+        if not key or not clean_name or key in seen:
             continue
         seen.add(key)
         year_s = (row.get("year") or "").strip()
         year = int(year_s) if YEAR_RE.match(year_s) else None
         players_s = (row.get("players") or "").strip()
-        players = int(players_s) if players_s.isdigit() and int(players_s) > 0 else None
+        players = (
+            int(players_s)
+            if players_s.isascii() and players_s.isdigit() and 0 < int(players_s) <= common.U16_MAX
+            else None
+        )
         genres = _clean_genres(row.get("genres", ""))
         tags = row.get("tags", "")
         is_mp = (players is not None and players >= 2) or "multiplayer" in genres.split("|")
@@ -271,7 +313,7 @@ def load_retro_catalog(platform: str, table_path: Path) -> list[CatalogItem]:
                 platform=platform,
                 key=key,
                 name=name,
-                clean_name=strip_display_title(name),
+                clean_name=clean_name,
                 norm_name=normalize_title(name),
                 stem3=_extract_stem3(row.get("code", "")),
                 region=(row.get("region") or "").strip(),

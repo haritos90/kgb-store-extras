@@ -770,10 +770,13 @@ def verify_desc_pack_file(pack_path: Path) -> tuple[str, str, int, int, int, str
         raise ValueError(f"unexpected desc pack filename: {name}")
     platform = name[: -len(".kgbd")]
     common.validate_slug_ascii(platform, common.MAX_PLATFORM_LEN, context=f"{pack_path} platform")
+    st = pack_path.stat()
+    if st.st_size > v2.MAX_DESC_PACK_BYTES:
+        raise ValueError(f"{pack_path}: size {st.st_size} exceeds limit {v2.MAX_DESC_PACK_BYTES}")
     blob = pack_path.read_bytes()
     stats = v2.verify_desc_pack_bytes(blob, context=str(pack_path))
     extra = (
-        f"format=kgbd1z32;blocks={stats['block_count']};max_raw={stats['max_raw']};"
+        f"format=kgbd1z32;blocks={stats['block_count']};max_block_z={stats['max_block_z']};"
         f"with_desc={stats['with_desc']};with_shots={stats['with_shots']};path=desc/{name}"
     )
     return (
@@ -814,9 +817,11 @@ def validate_store_index_v2_text(text: str) -> None:
             raise ValueError(f"store.index.v2.tsv:{lineno}: section {kind!r} out of canonical order")
         prev_section = sec
 
-        common.parse_canon_uint(raw_col, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} raw_bytes")
-        common.parse_canon_uint(packed_col, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} packed_bytes")
-        common.parse_canon_uint(count_col, max_val=common.U32_MAX, context=f"store.index.v2.tsv:{lineno} count")
+        raw_v = common.parse_canon_uint(raw_col, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} raw_bytes")
+        packed_v = common.parse_canon_uint(
+            packed_col, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} packed_bytes"
+        )
+        count_v = common.parse_canon_uint(count_col, max_val=common.U32_MAX, context=f"store.index.v2.tsv:{lineno} count")
 
         if kind == "meta":
             common.validate_plain_text(hash_or_val, context=f"store.index.v2.tsv:{lineno} meta value", allow_lf_tab=False)
@@ -851,6 +856,10 @@ def validate_store_index_v2_text(text: str) -> None:
             shards = common.parse_canon_uint(pairs.get("shards", ""), max_val=common.U32_MAX, context=f"v2:{lineno}")
             max_raw = common.parse_canon_uint(pairs.get("max_raw", ""), max_val=common.MAX_SHARD_RAW_BYTES, context=f"v2:{lineno}")
             max_z = common.parse_canon_uint(pairs.get("max_z", ""), max_val=common.MAX_SHARD_COMPRESSED_BYTES, context=f"v2:{lineno}")
+            if "with_desc" in pairs:
+                common.parse_canon_uint(pairs["with_desc"], max_val=common.U32_MAX, context=f"v2:{lineno} with_desc")
+            if "with_shots" in pairs:
+                common.parse_canon_uint(pairs["with_shots"], max_val=common.U32_MAX, context=f"v2:{lineno} with_shots")
             if shards != common.SHARD_COUNT or max_raw > common.MAX_SHARD_RAW_BYTES or max_z > common.MAX_SHARD_COMPRESSED_BYTES:
                 raise ValueError(f"store.index.v2.tsv:{lineno}: desc shard limits out of bounds")
             artifact_rows += 1
@@ -862,15 +871,24 @@ def validate_store_index_v2_text(text: str) -> None:
             prev_platform[kind] = key
             if not common.SHA256_HEX_RE.match(hash_or_val):
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid desc_pack sha256")
+            if packed_v > v2.MAX_DESC_PACK_BYTES:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: desc_pack packed_bytes exceeds {v2.MAX_DESC_PACK_BYTES}")
+            if count_v > v2.MAX_DESC_PACK_ENTRIES:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: desc_pack count exceeds {v2.MAX_DESC_PACK_ENTRIES}")
             pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            allowed_dp = {"format", "blocks", "max_block_z", "with_desc", "with_shots", "path"}
+            if set(pairs) - allowed_dp:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: unexpected desc_pack extra keys")
             if pairs.get("format") != "kgbd1z32":
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid desc_pack format {pairs.get('format')!r}")
             common.parse_canon_uint(pairs.get("blocks", ""), max_val=v2.MAX_DESC_PACK_BLOCKS, context=f"v2:{lineno} blocks")
-            common.parse_canon_uint(pairs.get("max_raw", ""), max_val=v2.MAX_DESC_PACK_BLOCK_RAW, context=f"v2:{lineno} max_raw")
+            common.parse_canon_uint(
+                pairs.get("max_block_z", ""), max_val=v2.MAX_DESC_PACK_BLOCK_Z, context=f"v2:{lineno} max_block_z"
+            )
             if "with_desc" in pairs:
-                common.parse_canon_uint(pairs["with_desc"], max_val=common.U32_MAX, context=f"v2:{lineno}")
+                common.parse_canon_uint(pairs["with_desc"], max_val=v2.MAX_DESC_PACK_ENTRIES, context=f"v2:{lineno}")
             if "with_shots" in pairs:
-                common.parse_canon_uint(pairs["with_shots"], max_val=common.U32_MAX, context=f"v2:{lineno}")
+                common.parse_canon_uint(pairs["with_shots"], max_val=v2.MAX_DESC_PACK_ENTRIES, context=f"v2:{lineno}")
             if pairs.get("path") != f"desc/{key}.kgbd":
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid desc_pack path {pairs.get('path')!r}")
             validate_rel_path(pairs["path"], context=f"store.index.v2.tsv:{lineno} path")
@@ -883,6 +901,8 @@ def validate_store_index_v2_text(text: str) -> None:
             prev_platform[kind] = key
             if not common.SHA256_HEX_RE.match(hash_or_val):
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid shots sha256")
+            if packed_v > common.MAX_SHOTS_PACKED_BYTES or raw_v > common.MAX_SHOTS_RAW_BYTES:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: shots size out of bounds")
             pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
             if pairs.get("path") != f"shots/{key}.shots.tsv.gz":
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid shots path {pairs.get('path')!r}")
@@ -895,13 +915,19 @@ def validate_store_index_v2_text(text: str) -> None:
             seen_collections = True
             if not common.SHA256_HEX_RE.match(hash_or_val):
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid collections sha256")
+            if (
+                count_v > common.MAX_COLLECTIONS
+                or packed_v > common.MAX_COLLECTIONS_PACKED_BYTES
+                or raw_v > common.MAX_COLLECTIONS_RAW_BYTES
+            ):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: collections size or count out of bounds")
             pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
             if pairs.get("path") != "collections.tsv.gz":
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid collections path")
             if not common.SHA256_HEX_RE.match(pairs.get("packed_sha256", "")):
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid packed_sha256")
             if "entries" in pairs:
-                common.parse_canon_uint(pairs["entries"], max_val=common.U32_MAX, context=f"v2:{lineno}")
+                common.parse_canon_uint(pairs["entries"], max_val=common.MAX_TOTAL_ENTRIES, context=f"v2:{lineno}")
             artifact_rows += 1
         elif kind == "hub":
             if key != "all" or seen_hub:
@@ -909,6 +935,8 @@ def validate_store_index_v2_text(text: str) -> None:
             seen_hub = True
             if not common.SHA256_HEX_RE.match(hash_or_val):
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid hub sha256")
+            if count_v > v2.MAX_HUB_GAMES or packed_v > v2.MAX_HUB_PACKED_BYTES or raw_v > v2.MAX_HUB_RAW_BYTES:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: hub size or count out of bounds")
             pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
             if pairs.get("path") != "discovery.hub.tsv.gz":
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid hub path {pairs.get('path')!r}")
@@ -925,6 +953,12 @@ def validate_store_index_v2_text(text: str) -> None:
             prev_platform[kind] = key
             if not common.SHA256_HEX_RE.match(hash_or_val):
                 raise ValueError(f"store.index.v2.tsv:{lineno}: invalid ranks sha256")
+            if (
+                count_v > common.MAX_RANKS_ROWS
+                or packed_v > common.MAX_RANKS_PACKED_BYTES
+                or raw_v > common.MAX_RANKS_RAW_BYTES
+            ):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: ranks size or count out of bounds")
             pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
             if pairs.get("schema") != "2":
                 raise ValueError(f"store.index.v2.tsv:{lineno}: ranks v2 requires schema=2")

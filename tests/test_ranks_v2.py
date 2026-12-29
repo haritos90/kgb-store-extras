@@ -161,6 +161,77 @@ class TestBuildRanksV2(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.v2.verify_ranks_v2_file(p)
 
+    def test_ra_fallback_case_dedup_curated_signal_and_strict_ranks_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            catalog = [
+                self.cm.CatalogItem(
+                    platform="gba",
+                    key="aabbccdd",
+                    name="Cobalt Horizon (USA)",
+                    clean_name="Cobalt Horizon",
+                    norm_name="cobalt horizon",
+                    stem3="CH1",
+                    region="USA",
+                    year=2003,
+                    publisher="Quarrix",
+                    genres="rpg",
+                    players=1,
+                    is_multiplayer=False,
+                    is_new_3ds=False,
+                    is_retail=True,
+                    kind="game",
+                )
+            ]
+            # Uppercase AABBCCDD collides case-insensitively with catalog key; deadbeef is RA-only + curated.
+            ra_map = {
+                "AABBCCDD": self.mod.RetroRaMetric(players=1000, achievements=40, points=400, ratio_x100=150),
+                "deadbeef": self.mod.RetroRaMetric(players=300, achievements=20, points=200, ratio_x100=120),
+                "DEADBEEF": self.mod.RetroRaMetric(players=300, achievements=20, points=200, ratio_x100=120),
+            }
+            out_path = base / "gba.ranks.tsv.gz"
+            self.mod.build_platform_ranks_v2(
+                "gba",
+                catalog,
+                ra_map,
+                [],
+                [],
+                {},
+                {"DEADBEEF"},
+                out_path,
+            )
+            lines = gzip.decompress(out_path.read_bytes()).decode("utf-8").splitlines()
+            by_key = {ln.split("\t")[0]: ln.split("\t") for ln in lines[1:]}
+            # Must contain exactly 2 unique keys: catalog lowercase aabbccdd and one deadbeef/DEADBEEF.
+            self.assertEqual(len(by_key), 2)
+            self.assertIn("aabbccdd", by_key)
+            self.assertNotIn("AABBCCDD", by_key)
+            fallback_key = next(k for k in by_key if k != "aabbccdd")
+            sig_src = int(by_key[fallback_key][9])
+            self.assertTrue(sig_src & self.v2.SIGNAL_RA)
+            self.assertTrue(sig_src & self.v2.SIGNAL_CURATED)
+
+            # Strict ASCII-digit parsing and size cap on uncompressed .ranks.tsv.
+            hdr = "key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\n"
+            bad_ra_tsv = (
+                ("non-ascii players", hdr + "AAA\t10\t١٠٠\t10\t100\t1.50\t50\n"),
+                ("superscript digit", hdr + "AAA\t10\t100\t²\t100\t1.50\t50\n"),
+                ("trailing dot ratio", hdr + "AAA\t10\t100\t10\t100\t2.\t50\n"),
+                ("leading dot ratio", hdr + "AAA\t10\t100\t10\t100\t.5\t50\n"),
+                ("3-digit frac ratio", hdr + "AAA\t10\t100\t10\t100\t1.234\t50\n"),
+                ("leading zero ratio", hdr + "AAA\t10\t100\t10\t100\t01.00\t50\n"),
+                ("overflow ratio", hdr + "AAA\t10\t100\t10\t100\t42949673.00\t50\n"),
+                ("leading zero ach", hdr + "AAA\t10\t100\t01\t100\t1.50\t50\n"),
+                ("oversized .ranks.tsv", hdr + ("A" * 1_048_577)),
+            )
+            for label, body in bad_ra_tsv:
+                with self.subTest(case=label):
+                    rdir = base / f"bad_{label.replace(' ', '_')}"
+                    rdir.mkdir()
+                    (rdir / "gba.ranks.tsv").write_text(body, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        self.mod.load_retro_ra_ranks(rdir, "gba")
+
     def test_committed_seed_tables_and_all_26_ranks_v2_validate(self):
         sales = self.cm.load_sales_ir(ROOT / "data" / "sales_ir.tsv")
         moods = self.cm.load_mood_tags(ROOT / "data" / "mood_tags.tsv")

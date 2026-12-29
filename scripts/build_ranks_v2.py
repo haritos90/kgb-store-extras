@@ -9,7 +9,6 @@ curated collections, and optional Wikimedia REST API 30-day pageviews.
 
 import argparse
 import collections
-import gzip
 import importlib.util
 import json
 import math
@@ -48,14 +47,28 @@ class RetroRaMetric:
     ratio_x100: int | None
 
 
-def _parse_decimal_x100(text: str) -> int | None:
+def _parse_decimal_x100(text: str, *, context: str = "true_ratio") -> int | None:
+    """Parse optional canonical non-negative decimal scaled by 100."""
     if not text:
         return None
     if "." in text:
         whole_s, frac_s = text.split(".", 1)
-        frac = int(frac_s) * 10 if len(frac_s) == 1 else int(frac_s[:2])
-        return int(whole_s) * 100 + frac
-    return int(text) * 100
+        if not frac_s or not frac_s.isascii() or not frac_s.isdigit():
+            raise ValueError(f"{context}: invalid decimal {text!r}")
+        if len(frac_s) == 1:
+            frac = int(frac_s) * 10
+        elif len(frac_s) == 2:
+            frac = int(frac_s)
+        else:
+            raise ValueError(f"{context}: decimal precision > 2 digits in {text!r}")
+    else:
+        whole_s = text
+        frac = 0
+    whole = common.parse_canon_uint(whole_s, min_val=0, max_val=common.U32_MAX, context=context)
+    scaled = whole * 100 + frac
+    if scaled > common.U32_MAX:
+        raise ValueError(f"{context}: scaled decimal overflows u32 in {text!r}")
+    return scaled
 
 
 def load_retro_ra_ranks(retro_dir: Path, platform: str) -> dict[str, RetroRaMetric]:
@@ -63,35 +76,56 @@ def load_retro_ra_ranks(retro_dir: Path, platform: str) -> dict[str, RetroRaMetr
     gz_path = retro_dir / f"{platform}.ranks.tsv.gz"
     tsv_path = retro_dir / f"{platform}.ranks.tsv"
     if gz_path.is_file():
+        st = gz_path.stat()
+        if st.st_size > common.MAX_RANKS_PACKED_BYTES:
+            raise ValueError(f"{gz_path}: size {st.st_size} exceeds limit {common.MAX_RANKS_PACKED_BYTES}")
         raw = common.verify_gzip_stream(
             gz_path.read_bytes(),
             max_packed=common.MAX_RANKS_PACKED_BYTES,
             max_raw=common.MAX_RANKS_RAW_BYTES,
             context=str(gz_path),
         )
-        text = raw.decode("utf-8")
+        src_ctx = str(gz_path)
     elif tsv_path.is_file():
-        text = tsv_path.read_text(encoding="utf-8")
+        st = tsv_path.stat()
+        if st.st_size > common.MAX_RANKS_RAW_BYTES:
+            raise ValueError(f"{tsv_path}: size {st.st_size} exceeds limit {common.MAX_RANKS_RAW_BYTES}")
+        raw = tsv_path.read_bytes()
+        if len(raw) > common.MAX_RANKS_RAW_BYTES:
+            raise ValueError(f"{tsv_path}: size {len(raw)} exceeds limit {common.MAX_RANKS_RAW_BYTES}")
+        src_ctx = str(tsv_path)
     else:
         return {}
 
-    lines = common.split_lf_lines(text, context=f"{platform}.ranks.tsv")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as err:
+        raise ValueError(f"{src_ctx}: invalid UTF-8: {err}") from None
+
+    lines = common.split_lf_lines(text, context=src_ctx)
     if not lines:
         return {}
     header = lines[0].split("\t")
     if header != ["key", "ra_game_id", "players", "achievements", "points", "true_ratio", "hardcore_players"]:
-        raise ValueError(f"{platform}.ranks.tsv: unexpected header {header}")
+        raise ValueError(f"{src_ctx}: unexpected header {header}")
+    if len(lines) - 1 > common.MAX_RANKS_ROWS:
+        raise ValueError(f"{src_ctx}: {len(lines) - 1} rows exceed limit {common.MAX_RANKS_ROWS}")
 
     out: dict[str, RetroRaMetric] = {}
-    for line in lines[1:]:
+    for lineno, line in enumerate(lines[1:], start=2):
         cols = line.split("\t")
         if len(cols) != 7:
-            continue
-        key, _, players_s, ach_s, pts_s, ratio_s, _ = cols
-        players = int(players_s) if players_s.isdigit() else None
-        ach = int(ach_s) if ach_s.isdigit() else 0
-        pts = int(pts_s) if pts_s.isdigit() else 0
-        ratio = _parse_decimal_x100(ratio_s)
+            raise ValueError(f"{src_ctx}:{lineno}: expected 7 columns, got {len(cols)}")
+        key, game_id_s, players_s, ach_s, pts_s, ratio_s, hc_s = cols
+        common.validate_ascii_graphic_key(key, max_len=common.MAX_KEY_LEN, context=f"{src_ctx}:{lineno}")
+        if key in out:
+            raise ValueError(f"{src_ctx}:{lineno}: duplicate rank key {key!r}")
+        common.parse_canon_uint(game_id_s, min_val=1, max_val=common.U32_MAX, context=f"{src_ctx}:{lineno} ra_game_id")
+        players = v2.parse_opt_uint(players_s, min_val=0, max_val=common.U32_MAX, context=f"{src_ctx}:{lineno} players")
+        ach = common.parse_canon_uint(ach_s, min_val=0, max_val=common.U16_MAX, context=f"{src_ctx}:{lineno} achievements")
+        pts = common.parse_canon_uint(pts_s, min_val=0, max_val=common.U32_MAX, context=f"{src_ctx}:{lineno} points")
+        ratio = _parse_decimal_x100(ratio_s, context=f"{src_ctx}:{lineno} true_ratio")
+        v2.parse_opt_uint(hc_s, min_val=0, max_val=common.U32_MAX, context=f"{src_ctx}:{lineno} hardcore_players")
         out[key] = RetroRaMetric(players=players, achievements=ach, points=pts, ratio_x100=ratio)
     return out
 
@@ -263,24 +297,30 @@ def build_platform_ranks_v2(
             "badges_mask": badges,
         }
 
-    # Include any RA keys absent from the primary catalog table so zero RA rows are lost.
+    # Include RA keys absent from catalog with case-insensitive deduplication.
+    seen_upper = {k.upper() for k in records} | {k.upper() for k in by_key}
     for key, ra in sorted(ra_map.items()):
-        if key in records or key in by_key:
+        upper_key = key.upper()
+        if upper_key in seen_upper:
             continue
+        seen_upper.add(upper_key)
+        views = wiki_views.get((platform, upper_key))
+        in_curated = upper_key in curated_keys
         score = compute_pop_score(
             sales_k=None,
-            wiki_views=wiki_views.get((platform, key.upper())),
+            wiki_views=views,
             ra_players=ra.players,
             ra_ach=ra.achievements,
             ra_points=ra.points,
-            in_curated=key.upper() in curated_keys,
+            in_curated=in_curated,
             has_mood=False,
             is_catalog_fallback=False,
         )
         sig_src = v2.SIGNAL_RA
-        views = wiki_views.get((platform, key.upper()))
         if views is not None:
             sig_src |= v2.SIGNAL_WIKIMEDIA
+        if in_curated:
+            sig_src |= v2.SIGNAL_CURATED
         badges = 0
         if ra.achievements > 0:
             badges |= v2.BADGE_HAS_ACHIEVEMENTS
@@ -373,7 +413,7 @@ def build_platform_ranks_v2(
         )
 
     raw = ("\n".join(lines) + "\n").encode("utf-8")
-    packed = gzip.compress(raw, compresslevel=9, mtime=0)
+    packed = common.compress_gzip(raw)
     common.write_bytes_atomic(out_path, packed)
     plat, raw_sha, raw_b, packed_b, row_count, extra = v2.verify_ranks_v2_file(out_path)
     return {

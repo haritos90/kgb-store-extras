@@ -30,6 +30,7 @@ class TestBuildHub(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.v2 = load_module("scripts.v2_common", V2_COMMON)
+        cls.cm = load_module("scripts.catalog_match", ROOT / "scripts" / "catalog_match.py")
         cls.mod = load_module("scripts.build_hub", BUILD_HUB)
 
     def test_synthetic_hub_wire_contract_and_determinism(self):
@@ -157,6 +158,14 @@ class TestBuildHub(unittest.TestCase):
             ("angle bracket in blurb", "kgb-hub\t1\n" + good_s + good_g + "R\ttop\t1\t0\tBad <tag>.\n"),
             ("bad icon hash", "kgb-hub\t1\n" + good_s + good_g.replace(self.v2.icon_hash_hex("00040000FFF00100"), "ZZZZ") + good_r),
             ("R before G", "kgb-hub\t1\n" + good_s + good_r + good_g),
+            ("unknown genre", "kgb-hub\t1\n" + good_s + good_g.replace("\tracing\t", "\thorror\t") + good_r),
+            ("alias genre not canonicalized", "kgb-hub\t1\n" + good_s + good_g.replace("\tracing\t", "\tdriving\t") + good_r),
+            ("duplicate genre", "kgb-hub\t1\n" + good_s + good_g.replace("\tracing\t", "\tracing|racing\t") + good_r),
+            ("shelf item_count > 500", "kgb-hub\t1\nS\ttop\tspotlight\tTop\tSub\t\t0\t501\n" + good_g + good_r),
+            (
+                "shelf platform_filter mismatch",
+                "kgb-hub\t1\nS\ttop\tspotlight\tTop\tSub\tnds\t0\t1\n" + good_g + good_r,
+            ),
             (
                 "too many shelves (> 32)",
                 "kgb-hub\t1\n"
@@ -173,12 +182,188 @@ class TestBuildHub(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         self.v2.verify_hub_file(p)
 
+            # Inflated hub payload exceeding tightened 384 KiB cap must be rejected.
+            oversized = Path(tmp) / "oversized.hub.tsv.gz"
+            oversized.write_bytes(gzip.compress(b"kgb-hub\t1\n" + (b"A" * 393_217), compresslevel=9, mtime=0))
+            with self.assertRaises(ValueError):
+                self.v2.verify_hub_file(oversized)
+
+    def test_genre_allowlist_aliases_and_catalog_sanitization(self):
+        self.assertEqual(len(self.v2.ALLOWED_HUB_GENRES), 21)
+        self.assertTrue(set(self.mod.GENRE_TO_MOODS).issubset(self.v2.ALLOWED_HUB_GENRES))
+        self.assertTrue(set(self.mod.GENRE_LABELS).issubset(self.v2.ALLOWED_HUB_GENRES))
+
+        self.assertEqual(
+            self.cm._clean_genres("role_playing|driving|shmup|rhythm|tactical|life|card|horror|unknown_slug"),
+            "rpg|racing|shooter|music|strategy|lifestyle|board",
+        )
+        # Disallowed bidi/control chars stripped and hyphenated ', The' normalized.
+        self.assertEqual(
+            self.cm.strip_display_title("Amazing Spider-Man, The - Web of Fire\u202e (USA)"),
+            "The Amazing Spider-Man - Web of Fire",
+        )
+        self.assertEqual(self.cm.strip_display_title("Pac-Man, The (USA)"), "The Pac-Man")
+        self.assertEqual(self.cm._clean_publisher("Harbor\u200b Labs\x07™"), "Harbor Labs")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # Non-ASCII digits and overflow release days must not crash catalog loaders.
+            g3ds = base / "games.tsv"
+            g3ds.write_text(
+                "title\tkind\tupdate\tdlc\treleased\tgenres\tfeatures\tlanguages\tplatform\tname\tpublisher\tproduct\n"
+                "00040000FFF00100\tgame\t\t\t999999999999\trole_playing|bogus\t\ten\tcard\tSky-Quest, The\tNorth\u202eLab\tCTR-P-SQ1E\n"
+                "00040000FFF00200\tgame\t\t\t١٥٥٠٠\taction\t\ten\tcard\tPulse Runner\tNorthLab\tCTR-P-PR1E\n",
+                encoding="utf-8",
+            )
+            items_3ds = self.cm.load_3ds_catalog(g3ds)
+            self.assertEqual(len(items_3ds), 2)
+            self.assertIsNone(items_3ds[0].year)
+            self.assertEqual(items_3ds[0].genres, "rpg")
+            self.assertEqual(items_3ds[0].clean_name, "The Sky-Quest")
+            self.assertEqual(items_3ds[0].publisher, "NorthLab")
+            self.assertIsNone(items_3ds[1].year)
+
+            # Bounded gzip catalog loader rejects 17-member gzip stream.
+            bad_gz = base / "bad.tsv.gz"
+            empty_member = gzip.compress(b"", compresslevel=9, mtime=0)
+            bad_gz.write_bytes(gzip.compress(b"crc\tname\n11112222\tTest\n", compresslevel=9, mtime=0) + empty_member * 16)
+            with self.assertRaises(ValueError):
+                self.cm.load_retro_catalog("gba", bad_gz)
+
+            # Non-ASCII players digits ignored cleanly.
+            retro_tsv = base / "gba.tsv"
+            retro_tsv.write_text(
+                "code\tcrc\tsize\tname\tregion\trev\ttags\tyear\tpublisher\tgenres\tplayers\tkinds\n"
+                "AB1E\t11223344\t1024\tWave Racer (USA)\tUSA\t\t\t2001\tLab\tdriving\t٢\tbts\n",
+                encoding="utf-8",
+            )
+            items_gba = self.cm.load_retro_catalog("gba", retro_tsv)
+            self.assertIsNone(items_gba[0].players)
+            self.assertEqual(items_gba[0].genres, "racing")
+
+    def test_load_ranks_v2_hex_masks_tie_breakers_and_max_games_cap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ranks_dir = base / "ranks" / "v2"
+            ranks_dir.mkdir(parents=True)
+
+            # Hex-prefixed signal_src and badges_mask must parse cleanly.
+            ranks_raw = (
+                self.v2.RANKS_V2_HEADER
+                + "\n00040000FFF00100\t1\t5000\t2000\t\t\t\t\t\t0x05\t0x0f\n"
+                + "00040000FFF00200\t2\t5000\t2000\t\t\t\t\t\t0x05\t0x0f\n"
+                + "00040000FFF00300\t3\t4000\t1000\t\t\t\t\t\t1\t1\n"
+            ).encode("utf-8")
+            ranks_3ds = ranks_dir / "3ds.ranks.tsv.gz"
+            ranks_3ds.write_bytes(gzip.compress(ranks_raw, compresslevel=9, mtime=0))
+            loaded = self.mod.load_ranks_v2_table(ranks_3ds)
+            self.assertEqual(loaded["00040000FFF00100"].signal_src, 0x05)
+            self.assertEqual(loaded["00040000FFF00100"].badges_mask, 0x0F)
+
+            # Bounded gzip in load_ranks_v2_table rejects 17-member gzip archive.
+            bad_ranks = ranks_dir / "bad.ranks.tsv.gz"
+            empty_member = gzip.compress(b"", compresslevel=9, mtime=0)
+            bad_ranks.write_bytes(gzip.compress(ranks_raw, compresslevel=9, mtime=0) + empty_member * 16)
+            with self.assertRaises(ValueError):
+                self.mod.load_ranks_v2_table(bad_ranks)
+            bad_ranks.unlink()
+
+            # Tied same-title entries across different stems must choose USA over Europe regardless of order.
+            g_eur = self.cm.CatalogItem(
+                platform="3ds",
+                key="00040000FFF00100",
+                name="Star Pilot",
+                clean_name="Star Pilot",
+                norm_name="star pilot",
+                stem3="SP1",
+                region="Europe",
+                year=2013,
+                publisher="Lab",
+                genres="action",
+                players=1,
+                is_multiplayer=False,
+                is_new_3ds=False,
+                is_retail=True,
+                kind="game",
+            )
+            g_usa = self.cm.CatalogItem(
+                platform="3ds",
+                key="00040000FFF00200",
+                name="Star Pilot",
+                clean_name="Star Pilot",
+                norm_name="star pilot",
+                stem3="SP2",
+                region="USA",
+                year=2013,
+                publisher="Lab",
+                genres="action",
+                players=1,
+                is_multiplayer=False,
+                is_new_3ds=False,
+                is_retail=True,
+                kind="game",
+            )
+            pick_a = self.mod.select_platform_hub_games("3ds", [g_eur, g_usa], loaded, [], 10)
+            pick_b = self.mod.select_platform_hub_games("3ds", [g_usa, g_eur], loaded, [], 10)
+            self.assertEqual([g.key for g in pick_a], ["00040000FFF00200"])
+            self.assertEqual([g.key for g in pick_b], ["00040000FFF00200"])
+
+            # Pass 1 trimming must never exceed max_games even when max_games < 6 * platforms.
+            games_tsv = base / "games.tsv"
+            games_tsv.write_text(
+                "title\tkind\tupdate\tdlc\treleased\tgenres\tfeatures\tlanguages\tplatform\tname\tpublisher\tproduct\n"
+                "00040000FFF00100\tgame\t\t\t15500\tracing\t\ten\tcard\tAlpha Kart\tLab\tCTR-P-AK1E\n"
+                "00040000FFF00300\tgame\t\t\t15600\taction\t\ten\tcard\tBeta Quest\tLab\tCTR-P-BQ1E\n",
+                encoding="utf-8",
+            )
+            retro_dir = base / "retro"
+            retro_dir.mkdir()
+            (retro_dir / "nds.tsv").write_text(
+                "code\tcrc\tsize\tname\tregion\trev\ttags\tyear\tpublisher\tgenres\tplayers\tkinds\n"
+                "ND1E\taabbccdd\t1024\tDelta DS (USA)\tUSA\t\t\t2008\tLab\tpuzzle\t1\tbts\n",
+                encoding="utf-8",
+            )
+            (retro_dir / "dsi.tsv").write_text(
+                "code\tcrc\tsize\tname\tregion\trev\ttags\tyear\tpublisher\tgenres\tplayers\tkinds\n"
+                "DS1E\t11223344\t1024\tEcho DSi (USA)\tUSA\t\t\t2010\tLab\tpuzzle\t1\tbts\n",
+                encoding="utf-8",
+            )
+            for plat, key in (("nds", "aabbccdd"), ("dsi", "11223344")):
+                r_raw = (self.v2.RANKS_V2_HEADER + f"\n{key}\t1\t3000\t\t\t\t\t\t\t16\t0\n").encode("utf-8")
+                (ranks_dir / f"{plat}.ranks.tsv.gz").write_bytes(gzip.compress(r_raw, compresslevel=9, mtime=0))
+
+            out_hub = base / "tiny.hub.tsv.gz"
+            stats = self.mod.build_hub(
+                games_tsv=games_tsv,
+                retro_dir=retro_dir,
+                ranks_v2_dir=ranks_dir,
+                mood_tags_path=None,
+                out_path=out_hub,
+                max_games=2,
+            )
+            self.assertEqual(stats["games"], 2)
+
+            # Combined ds-essentials shelf must have empty platform_filter when containing nds + dsi.
+            out_full = base / "full.hub.tsv.gz"
+            self.mod.build_hub(
+                games_tsv=games_tsv,
+                retro_dir=retro_dir,
+                ranks_v2_dir=ranks_dir,
+                mood_tags_path=None,
+                out_path=out_full,
+                max_games=10,
+            )
+            full_lines = gzip.decompress(out_full.read_bytes()).decode("utf-8").splitlines()
+            ds_shelves = [ln.split("\t") for ln in full_lines if ln.startswith("S\tds-essentials\t")]
+            self.assertEqual(len(ds_shelves), 1)
+            self.assertEqual(ds_shelves[0][5], "")
+
     def test_committed_discovery_hub_meets_bounds_and_covers_all_26_platforms(self):
         hub_path = ROOT / "discovery.hub.tsv.gz"
         self.assertTrue(hub_path.is_file(), "committed discovery.hub.tsv.gz missing")
         _, raw_b, packed_b, game_count, _ = self.v2.verify_hub_file(hub_path)
         self.assertLessEqual(packed_b, 98_304, f"packed hub {packed_b} exceeds 96 KiB")
-        self.assertLessEqual(raw_b, 524_288)
+        self.assertLessEqual(raw_b, 393_216)
         self.assertGreaterEqual(game_count, 600)
         self.assertLessEqual(game_count, 1_200)
 

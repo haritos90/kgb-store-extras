@@ -461,6 +461,8 @@ class TestBuildIndex(unittest.TestCase):
             self.assertEqual(v2_by_pair[("meta", "schema_version")][2], "2")
             self.assertEqual([r[1] for r in v2_rows if r[0] == "desc_pack"], ["3ds", "dsi", "nds"])
             self.assertIn("format=kgbd1z32;", v2_by_pair[("desc_pack", "3ds")][6])
+            self.assertIn("max_block_z=", v2_by_pair[("desc_pack", "3ds")][6])
+            self.assertNotIn("max_raw=", v2_by_pair[("desc_pack", "3ds")][6])
             self.assertIn("path=desc/3ds.kgbd", v2_by_pair[("desc_pack", "3ds")][6])
             self.assertIn("path=discovery.hub.tsv.gz", v2_by_pair[("hub", "all")][6])
             self.assertIn("schema=2;", v2_by_pair[("ranks", "3ds")][6])
@@ -471,6 +473,45 @@ class TestBuildIndex(unittest.TestCase):
                 idx_mod.validate_store_index_text(v2_text)
             with self.assertRaises(ValueError):
                 idx_mod.validate_store_index_v2_text(v1_text)
+
+            # Negative tests for v2 per-kind numeric caps, max_block_z, and desc with_desc/with_shots.
+            dp_row = "\t".join(v2_by_pair[("desc_pack", "3ds")])
+            desc_row = "\t".join(v2_by_pair[("desc", "3ds")])
+            hub_row = "\t".join(v2_by_pair[("hub", "all")])
+            ranks_row = "\t".join(v2_by_pair[("ranks", "3ds")])
+
+            def replace_col(row_str: str, idx_col: int, new_val: str) -> str:
+                parts = row_str.split("\t")
+                parts[idx_col] = new_val
+                return "\t".join(parts)
+
+            v2_bad_cases = (
+                ("desc_pack count > 65536", v2_text.replace(dp_row, replace_col(dp_row, 5, "65537"), 1)),
+                ("desc_pack packed > 8 MiB", v2_text.replace(dp_row, replace_col(dp_row, 4, "8388609"), 1)),
+                ("desc_pack blocks > 4096", v2_text.replace("blocks=1;", "blocks=4097;", 1)),
+                (
+                    "desc_pack max_block_z > 32768",
+                    v2_text.replace(dp_row, dp_row.replace("max_block_z=", "max_block_z=32769;bogus="), 1),
+                ),
+                (
+                    "desc_pack legacy max_raw key",
+                    v2_text.replace(dp_row, dp_row.replace("max_block_z=", "max_raw="), 1),
+                ),
+                ("hub count > 1500", v2_text.replace(hub_row, replace_col(hub_row, 5, "1501"), 1)),
+                ("hub packed > 98304", v2_text.replace(hub_row, replace_col(hub_row, 4, "98305"), 1)),
+                ("hub raw > 393216", v2_text.replace(hub_row, replace_col(hub_row, 3, "393217"), 1)),
+                ("ranks count > 32768", v2_text.replace(ranks_row, replace_col(ranks_row, 5, "32769"), 1)),
+                ("ranks packed > 262144", v2_text.replace(ranks_row, replace_col(ranks_row, 4, "262145"), 1)),
+                ("ranks raw > 1048576", v2_text.replace(ranks_row, replace_col(ranks_row, 3, "1048577"), 1)),
+                ("v2 desc invalid with_desc", v2_text.replace(desc_row, desc_row.replace("with_desc=", "with_desc=01"), 1)),
+                (
+                    "v2 desc invalid with_shots",
+                    v2_text.replace(desc_row, desc_row.replace("with_shots=", "with_shots=bad"), 1),
+                ),
+            )
+            for label, bad_v2 in v2_bad_cases:
+                with self.subTest(case=label), self.assertRaises(ValueError):
+                    idx_mod.validate_store_index_v2_text(bad_v2)
 
     def test_committed_v1_and_v2_indexes_reproduce_identically(self):
         idx_mod = load_module("scripts.build_index", BUILD_INDEX)

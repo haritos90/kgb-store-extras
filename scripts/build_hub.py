@@ -8,7 +8,6 @@ tags, and v2 ranks inputs.
 """
 
 import argparse
-import gzip
 import importlib.util
 import json
 import sys
@@ -96,30 +95,26 @@ PLATFORM_LABELS: dict[str, str] = {
 
 GENRE_TO_MOODS: dict[str, int] = {
     "rpg": v2.MOOD_BITS["epic_story"] | v2.MOOD_BITS["explore"],
-    "role_playing": v2.MOOD_BITS["epic_story"] | v2.MOOD_BITS["explore"],
     "adventure": v2.MOOD_BITS["explore"],
     "puzzle": v2.MOOD_BITS["cozy"] | v2.MOOD_BITS["quick_burst"],
     "simulation": v2.MOOD_BITS["cozy"] | v2.MOOD_BITS["creative"],
-    "life": v2.MOOD_BITS["cozy"] | v2.MOOD_BITS["creative"],
+    "lifestyle": v2.MOOD_BITS["cozy"] | v2.MOOD_BITS["creative"],
     "strategy": v2.MOOD_BITS["tactics"],
-    "tactical": v2.MOOD_BITS["tactics"],
     "board": v2.MOOD_BITS["tactics"] | v2.MOOD_BITS["cozy"],
-    "card": v2.MOOD_BITS["tactics"] | v2.MOOD_BITS["quick_burst"],
     "racing": v2.MOOD_BITS["speed"] | v2.MOOD_BITS["quick_burst"],
-    "driving": v2.MOOD_BITS["speed"],
     "fighting": v2.MOOD_BITS["high_skill"] | v2.MOOD_BITS["co_op_party"],
     "shooter": v2.MOOD_BITS["high_skill"] | v2.MOOD_BITS["quick_burst"],
-    "shmup": v2.MOOD_BITS["high_skill"] | v2.MOOD_BITS["quick_burst"],
     "arcade": v2.MOOD_BITS["quick_burst"],
-    "rhythm": v2.MOOD_BITS["quick_burst"] | v2.MOOD_BITS["creative"],
     "music": v2.MOOD_BITS["quick_burst"] | v2.MOOD_BITS["creative"],
     "platformer": v2.MOOD_BITS["quick_burst"],
     "action": v2.MOOD_BITS["high_skill"],
     "sports": v2.MOOD_BITS["quick_burst"] | v2.MOOD_BITS["co_op_party"],
     "party": v2.MOOD_BITS["co_op_party"] | v2.MOOD_BITS["cozy"],
-    "horror": v2.MOOD_BITS["spooky"],
-    "survival": v2.MOOD_BITS["spooky"] | v2.MOOD_BITS["high_skill"],
     "multiplayer": v2.MOOD_BITS["co_op_party"],
+    "education": v2.MOOD_BITS["cozy"],
+    "training": v2.MOOD_BITS["quick_burst"],
+    "communication": v2.MOOD_BITS["cozy"],
+    "utility": v2.MOOD_BITS["creative"],
 }
 
 
@@ -162,15 +157,18 @@ class HubGame:
     icon_hash_hex: str
     blurb: str
     has_curated_blurb: bool
+    region: str = ""
 
 
 def load_ranks_v2_table(path: Path) -> dict[str, RankV2Row]:
     """Load one verified `ranks/v2/<sys>.ranks.tsv.gz` file."""
-    v2.verify_ranks_v2_file(path)
-    raw = gzip.decompress(path.read_bytes()).decode("utf-8")
-    lines = common.split_lf_lines(raw, context=str(path))
+    st = path.stat()
+    if st.st_size > common.MAX_RANKS_PACKED_BYTES:
+        raise ValueError(f"{path}: size {st.st_size} exceeds limit {common.MAX_RANKS_PACKED_BYTES}")
+    packed = path.read_bytes()
+    _, lines = v2.verify_ranks_v2_packed(packed, context=str(path))
     out: dict[str, RankV2Row] = {}
-    for line in lines[1:]:
+    for lineno, line in enumerate(lines[1:], start=2):
         cols = line.split("\t")
         out[cols[0]] = RankV2Row(
             pop_rank=int(cols[1]) if cols[1] else 999_999,
@@ -181,8 +179,8 @@ def load_ranks_v2_table(path: Path) -> dict[str, RankV2Row]:
             ra_ach=int(cols[6]) if cols[6] else None,
             ra_points=int(cols[7]) if cols[7] else None,
             ra_ratio=int(cols[8]) if cols[8] else None,
-            signal_src=int(cols[9]) if cols[9] else 0,
-            badges_mask=int(cols[10]) if cols[10] else 0,
+            signal_src=v2.parse_u32_mask(cols[9], max_val=v2.MAX_SIGNAL_SRC, context=f"{path}:{lineno} signal_src"),
+            badges_mask=v2.parse_u32_mask(cols[10], max_val=common.U32_MAX, context=f"{path}:{lineno} badges_mask"),
         )
     return out
 
@@ -223,26 +221,26 @@ def _format_sales_m(sales_k: int) -> str:
 
 GENRE_LABELS: dict[str, str] = {
     "rpg": "RPG",
-    "role_playing": "RPG",
     "action": "action game",
     "adventure": "adventure",
     "platformer": "platformer",
     "puzzle": "puzzle game",
     "racing": "racer",
-    "driving": "racer",
     "fighting": "fighter",
     "shooter": "shooter",
-    "shmup": "shoot-'em-up",
     "strategy": "strategy game",
-    "tactical": "tactical RPG",
     "simulation": "sim",
     "sports": "sports game",
     "party": "party game",
     "board": "board game",
-    "card": "card game",
     "arcade": "arcade game",
-    "rhythm": "rhythm game",
-    "horror": "horror game",
+    "music": "music game",
+    "lifestyle": "lifestyle title",
+    "education": "educational title",
+    "training": "training title",
+    "communication": "social title",
+    "utility": "utility title",
+    "multiplayer": "multiplayer game",
 }
 
 
@@ -344,24 +342,30 @@ def select_platform_hub_games(
             icon_hash_hex=v2.icon_hash_hex(item.key),
             blurb=blurb,
             has_curated_blurb=bool(curated_blurb),
+            region=item.region,
         )
         prev = best_by_group.get(group_key)
         if prev is None or quality > prev[0]:
             best_by_group[group_key] = (quality, card)
 
-    # Secondary pass: collapse any remaining same-title entries with different stems (e.g. re-releases).
-    best_by_name: dict[str, HubGame] = {}
+    # Collapse remaining same-title entries deterministically across stems.
+    best_by_name: dict[str, tuple[tuple, HubGame]] = {}
     for _, card in best_by_group.values():
-        prev_card = best_by_name.get(card.norm_name)
-        if prev_card is None or (card.pop_score, card.sales_k or 0, card.ra_points) > (
-            prev_card.pop_score,
-            prev_card.sales_k or 0,
-            prev_card.ra_points,
-        ):
-            best_by_name[card.norm_name] = card
+        tie_key = (
+            card.pop_score,
+            card.sales_k or 0,
+            card.ra_points,
+            1 if _is_latin_title(card.name) else 0,
+            -_region_priority(card.region),
+            1 if card.has_curated_blurb else 0,
+            card.key,
+        )
+        prev_named = best_by_name.get(card.norm_name)
+        if prev_named is None or tie_key > prev_named[0]:
+            best_by_name[card.norm_name] = (tie_key, card)
 
     ordered = sorted(
-        best_by_name.values(),
+        (card for _, card in best_by_name.values()),
         key=lambda g: (
             -g.pop_score,
             -(1 if g.has_curated_blurb else 0),
@@ -462,7 +466,7 @@ def build_shelves(games: list[HubGame]) -> list[tuple[str, str, str, str, str, i
             "spotlight",
             "Nintendo DS & DSi Highlights",
             "Dual-screen classics and DSiWare standouts",
-            "nds",
+            "",
             0,
             [g for g in by_score if g.platform in ("nds", "dsi")][:35],
         ),
@@ -713,6 +717,8 @@ def build_hub(
         counts: dict[str, int] = {}
         # Pass 1: guarantee base representation per platform.
         for g in selected:
+            if len(keep) >= max_games:
+                break
             if counts.get(g.platform, 0) < 6:
                 keep.append(g)
                 counts[g.platform] = counts.get(g.platform, 0) + 1
@@ -730,7 +736,7 @@ def build_hub(
     shelves = build_shelves(selected)
     tsv_text = render_hub_tsv(selected, shelves)
     raw = tsv_text.encode("utf-8")
-    packed = gzip.compress(raw, compresslevel=9, mtime=0)
+    packed = common.compress_gzip(raw)
     common.write_bytes_atomic(out_path, packed)
     raw_sha, raw_b, packed_b, game_count, extra = v2.verify_hub_file(out_path)
     return {

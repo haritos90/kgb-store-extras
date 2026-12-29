@@ -93,12 +93,10 @@ jobs:
           test "$actual_retro_pub_sha" = "$expected_retro_pub_sha"
           openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
             -in "$work/retro-games-info/tables/index.tsv" -sigfile "$work/retro-games-info/tables/index.tsv.sig"
-          if [ -f "$work/retro-games-info/tables/ranks.index.tsv" ]; then
-            test ! -L "$work/retro-games-info/tables/ranks.index.tsv"
-            test ! -L "$work/retro-games-info/tables/ranks.index.tsv.sig" && test -s "$work/retro-games-info/tables/ranks.index.tsv.sig"
-            openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
-              -in "$work/retro-games-info/tables/ranks.index.tsv" -sigfile "$work/retro-games-info/tables/ranks.index.tsv.sig"
-          fi
+          test ! -L "$work/retro-games-info/tables/ranks.index.tsv" && test -s "$work/retro-games-info/tables/ranks.index.tsv"
+          test ! -L "$work/retro-games-info/tables/ranks.index.tsv.sig" && test -s "$work/retro-games-info/tables/ranks.index.tsv.sig"
+          openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
+            -in "$work/retro-games-info/tables/ranks.index.tsv" -sigfile "$work/retro-games-info/tables/ranks.index.tsv.sig"
           python3 -I -B - "$work/retro-games-info/tables" <<'PY_RETRO'
           import gzip
           import hashlib
@@ -114,6 +112,12 @@ jobs:
           ranks_name_re = re.compile(r"^[a-z0-9][a-z0-9_-]*\.ranks$")
 
           def parse_manifest(path: Path, pat: re.Pattern[str]) -> dict[str, tuple[str, int, int]]:
+              try:
+                  st = path.lstat()
+              except OSError as err:
+                  raise SystemExit(f"missing manifest {path.name}: {err}") from None
+              if not stat.S_ISREG(st.st_mode) or st.st_size < 1 or st.st_size > 262_144:
+                  raise SystemExit(f"{path.name}: non-regular or size {st.st_size} out of bounds")
               lines = path.read_text(encoding="utf-8").splitlines()
               if not lines or lines[0] != "table\trows\tsha256\tbytes\tpacked":
                   raise SystemExit(f"unexpected {path.name} header: {lines[:1]!r}")
@@ -123,7 +127,12 @@ jobs:
                   if len(cols) != 5:
                       raise SystemExit(f"{path.name}:{lineno}: expected 5 columns")
                   tbl, _rows, sha, raw_bytes_s, packed_s = cols
-                  if not pat.match(tbl) or not hex64.match(sha) or not raw_bytes_s.isdigit() or not packed_s.isdigit():
+                  if (
+                      not pat.match(tbl)
+                      or not hex64.match(sha)
+                      or not (raw_bytes_s.isascii() and raw_bytes_s.isdigit())
+                      or not (packed_s.isascii() and packed_s.isdigit())
+                  ):
                       raise SystemExit(f"{path.name}:{lineno}: invalid row {line!r}")
                   if tbl in out:
                       raise SystemExit(f"{path.name}:{lineno}: duplicate table {tbl!r}")
@@ -136,9 +145,16 @@ jobs:
                   raise SystemExit(f"tables/index.tsv missing required table {req!r}")
 
           ranks_idx = tables_dir / "ranks.index.tsv"
-          expected_ranks: dict[str, tuple[str, int, int]] = {}
-          if ranks_idx.is_file():
-              expected_ranks = parse_manifest(ranks_idx, ranks_name_re)
+          ranks_sig = tables_dir / "ranks.index.tsv.sig"
+          try:
+              rs_st = ranks_sig.lstat()
+          except OSError as err:
+              raise SystemExit(f"missing required ranks.index.tsv.sig: {err}") from None
+          if not stat.S_ISREG(rs_st.st_mode) or rs_st.st_size != 64:
+              raise SystemExit("invalid tables/ranks.index.tsv.sig")
+          expected_ranks = parse_manifest(ranks_idx, ranks_name_re)
+          if not expected_ranks:
+              raise SystemExit("tables/ranks.index.tsv contains zero entries")
 
           checked_tables = 0
           checked_ranks_tsv: set[str] = set()
@@ -154,8 +170,10 @@ jobs:
                   if tbl not in expected_ranks:
                       raise SystemExit(f"unlisted ranks archive under retro tables/: {entry.name!r}")
                   want_sha, want_bytes, want_packed = expected_ranks[tbl]
+                  if want_packed > 262_144 or want_bytes > 1_048_576 or st.st_size != want_packed:
+                      raise SystemExit(f"{entry.name}: size {st.st_size} out of bounds or != {want_packed}")
                   packed = entry.read_bytes()
-                  if len(packed) != want_packed or want_bytes > 1_048_576:
+                  if len(packed) != want_packed:
                       raise SystemExit(f"{entry.name}: packed size {len(packed)} != {want_packed}")
                   with gzip.GzipFile(fileobj=io.BytesIO(packed), mode="rb") as gz:
                       raw = gz.read(want_bytes + 1)
@@ -167,6 +185,8 @@ jobs:
                   if tbl not in expected_ranks:
                       raise SystemExit(f"unlisted ranks table under retro tables/: {entry.name!r}")
                   want_sha, want_bytes, _ = expected_ranks[tbl]
+                  if want_bytes > 1_048_576 or st.st_size != want_bytes:
+                      raise SystemExit(f"{entry.name}: size {st.st_size} out of bounds or != {want_bytes}")
                   data = entry.read_bytes()
                   if len(data) != want_bytes or hashlib.sha256(data).hexdigest() != want_sha:
                       raise SystemExit(f"{entry.name}: size or sha256 mismatch")
@@ -176,6 +196,8 @@ jobs:
                   if tbl not in expected:
                       raise SystemExit(f"unlisted table file under retro tables/: {entry.name!r}")
                   want_sha, want_bytes, _ = expected[tbl]
+                  if want_bytes > 16_777_216 or st.st_size != want_bytes:
+                      raise SystemExit(f"{entry.name}: size {st.st_size} out of bounds or != {want_bytes}")
                   data = entry.read_bytes()
                   if len(data) != want_bytes:
                       raise SystemExit(f"{entry.name}: size {len(data)} != {want_bytes}")
@@ -187,7 +209,7 @@ jobs:
                   raise SystemExit(f"unexpected file under retro tables/: {entry.name!r}")
           if checked_tables != len(expected):
               raise SystemExit(f"verified {checked_tables} retro tables != {len(expected)} listed in index.tsv")
-          if expected_ranks and (checked_ranks_gz != set(expected_ranks) and checked_ranks_tsv != set(expected_ranks)):
+          if checked_ranks_gz != set(expected_ranks) and checked_ranks_tsv != set(expected_ranks):
               raise SystemExit(f"verified ranks mismatch against ranks.index.tsv ({len(checked_ranks_gz)} gz, {len(checked_ranks_tsv)} tsv)")
           print(f"Verified all {checked_tables} retro tables and {len(checked_ranks_gz) or len(checked_ranks_tsv)} ranks tables")
           PY_RETRO
@@ -498,7 +520,7 @@ jobs:
                   pairs[k] = v
               return pairs
 
-          def validate_index_file(idx: Path, expected_ver: str) -> None:
+          def validate_index_file(idx: Path, expected_ver: str) -> tuple[dict[str, tuple[str, str]], list[str]]:
               st = idx.lstat()
               if not stat.S_ISREG(st.st_mode):
                   raise SystemExit(f"{idx} is not a regular file")
@@ -526,6 +548,8 @@ jobs:
               )
 
               seen_meta: set[str] = set()
+              meta_vals: dict[str, tuple[str, str]] = {}
+              shared_rows: list[str] = []
               prev_sec = -1
               prev_plat: dict[str, str] = {}
               seen_collections = False
@@ -546,7 +570,7 @@ jobs:
                   prev_sec = sec
                   raw_v = parse_uint(raw_s, u64_max, f"{lbl} raw_bytes")
                   packed_v = parse_uint(packed_s, u64_max, f"{lbl} packed_bytes")
-                  parse_uint(count_s, u32_max, f"{lbl} count")
+                  count_v = parse_uint(count_s, u32_max, f"{lbl} count")
 
                   if kind == "meta":
                       if (raw_s, packed_s, count_s) != ("0", "0", "0"):
@@ -560,9 +584,11 @@ jobs:
                       elif key == "signed_at":
                           if not pos_re.match(sha_or_val) or int(sha_or_val) > u64_max or extra != "":
                               raise SystemExit(f"{lbl}: invalid signed_at {sha_or_val!r}")
+                          meta_vals[key] = (sha_or_val, extra)
                       elif key == "3dsdb_commit":
                           if not commit_re.match(sha_or_val) or extra not in ("", dsdb_tpl):
                               raise SystemExit(f"{lbl}: invalid 3dsdb_commit row")
+                          meta_vals[key] = (sha_or_val, extra)
                       else:
                           raise SystemExit(f"{lbl}: unsupported meta key {key!r}")
                   elif kind == "desc":
@@ -578,47 +604,54 @@ jobs:
                           parse_uint(pairs["with_desc"], u32_max, f"{lbl} with_desc")
                       if "with_shots" in pairs:
                           parse_uint(pairs["with_shots"], u32_max, f"{lbl} with_shots")
+                      shared_rows.append(line)
                       artifact_rows += 1
                   elif kind == "desc_pack":
                       if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
                           raise SystemExit(f"{lbl}: invalid desc_pack row")
                       prev_plat[kind] = key
-                      if packed_v > 8_388_608:
-                          raise SystemExit(f"{lbl}: desc_pack packed_bytes exceeds 8 MiB")
-                      pairs = parse_extra(extra, {"format", "blocks", "max_raw", "with_desc", "with_shots", "path"}, lbl)
+                      if packed_v > 8_388_608 or count_v > 65_536:
+                          raise SystemExit(f"{lbl}: desc_pack size or count out of bounds")
+                      pairs = parse_extra(extra, {"format", "blocks", "max_block_z", "with_desc", "with_shots", "path"}, lbl)
                       if pairs.get("format") != "kgbd1z32" or pairs.get("path") != f"desc/{key}.kgbd":
                           raise SystemExit(f"{lbl}: invalid desc_pack format or path")
-                      parse_uint(pairs.get("blocks", ""), 65_534, f"{lbl} blocks")
-                      parse_uint(pairs.get("max_raw", ""), 32_768, f"{lbl} max_raw")
+                      parse_uint(pairs.get("blocks", ""), 4_096, f"{lbl} blocks")
+                      parse_uint(pairs.get("max_block_z", ""), 32_768, f"{lbl} max_block_z")
                       if "with_desc" in pairs:
-                          parse_uint(pairs["with_desc"], u32_max, f"{lbl} with_desc")
+                          parse_uint(pairs["with_desc"], 65_536, f"{lbl} with_desc")
                       if "with_shots" in pairs:
-                          parse_uint(pairs["with_shots"], u32_max, f"{lbl} with_shots")
+                          parse_uint(pairs["with_shots"], 65_536, f"{lbl} with_shots")
                       artifact_rows += 1
                   elif kind == "shots":
                       if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
                           raise SystemExit(f"{lbl}: invalid shots row")
                       prev_plat[kind] = key
+                      if packed_v > 131_072 or raw_v > 524_288:
+                          raise SystemExit(f"{lbl}: shots size out of bounds")
                       pairs = parse_extra(extra, {"packed_sha256", "path"}, lbl)
                       if pairs.get("path") != f"shots/{key}.shots.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
                           raise SystemExit(f"{lbl}: invalid shots extra")
+                      shared_rows.append(line)
                       artifact_rows += 1
                   elif kind == "collections":
                       if key != "all" or seen_collections or not hex64_re.match(sha_or_val):
                           raise SystemExit(f"{lbl}: invalid or duplicate collections row")
                       seen_collections = True
+                      if count_v > 256 or packed_v > 262_144 or raw_v > 1_048_576:
+                          raise SystemExit(f"{lbl}: collections size or count out of bounds")
                       pairs = parse_extra(extra, {"entries", "packed_sha256", "path"}, lbl)
                       if pairs.get("path") != "collections.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
                           raise SystemExit(f"{lbl}: invalid collections extra")
                       if "entries" in pairs:
                           parse_uint(pairs["entries"], 8_192, f"{lbl} entries")
+                      shared_rows.append(line)
                       artifact_rows += 1
                   elif kind == "hub":
                       if key != "all" or seen_hub or not hex64_re.match(sha_or_val):
                           raise SystemExit(f"{lbl}: invalid or duplicate hub row")
                       seen_hub = True
-                      if packed_v > 98_304 or raw_v > 524_288:
-                          raise SystemExit(f"{lbl}: hub size out of bounds")
+                      if count_v > 1_500 or packed_v > 98_304 or raw_v > 393_216:
+                          raise SystemExit(f"{lbl}: hub size or count out of bounds")
                       pairs = parse_extra(extra, {"shelves", "rows", "packed_sha256", "path"}, lbl)
                       if pairs.get("path") != "discovery.hub.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
                           raise SystemExit(f"{lbl}: invalid hub extra")
@@ -629,6 +662,8 @@ jobs:
                       if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
                           raise SystemExit(f"{lbl}: invalid ranks row")
                       prev_plat[kind] = key
+                      if count_v > 32_768 or packed_v > 262_144 or raw_v > 1_048_576:
+                          raise SystemExit(f"{lbl}: ranks size or count out of bounds")
                       if is_v2:
                           pairs = parse_extra(extra, {"schema", "packed_sha256", "path"}, lbl)
                           if pairs.get("schema") != "2" or pairs.get("path") != f"ranks/v2/{key}.ranks.tsv.gz":
@@ -645,9 +680,16 @@ jobs:
                   raise SystemExit(f"{idx} missing required meta rows: {sorted(seen_meta)!r}")
               if artifact_rows == 0:
                   raise SystemExit(f"{idx} contains zero artifact rows")
+              return meta_vals, shared_rows
 
-          validate_index_file(out_dir / "store.index.tsv", "1")
-          validate_index_file(out_dir / "store.index.v2.tsv", "2")
+          meta_v1, shared_v1 = validate_index_file(out_dir / "store.index.tsv", "1")
+          meta_v2, shared_v2 = validate_index_file(out_dir / "store.index.v2.tsv", "2")
+          if meta_v1["signed_at"] != meta_v2["signed_at"]:
+              raise SystemExit(f"v1/v2 signed_at mismatch: {meta_v1['signed_at']!r} != {meta_v2['signed_at']!r}")
+          if meta_v1["3dsdb_commit"] != meta_v2["3dsdb_commit"]:
+              raise SystemExit("v1/v2 3dsdb_commit mismatch")
+          if shared_v1 != shared_v2:
+              raise SystemExit("v1/v2 shared desc/shots/collections rows diverge")
           PY_SIGN_VALIDATE
           rm -f out/store.index.tsv.sig out/store.index.v2.tsv.sig
           key="$RUNNER_TEMP/signing.pem"
@@ -785,15 +827,25 @@ jobs:
               if len(raw) != raw_bytes or hashlib.sha256(raw).hexdigest() != raw_sha:
                   raise SystemExit(f"{path}: decompressed sha256 or byte size mismatch")
 
-          def verify_index_bundle(idx_name: str, expected_ver: str) -> None:
+          def verify_index_bundle(idx_name: str, expected_ver: str) -> tuple[dict[str, tuple[str, str]], list[str]]:
               idx_path = out_dir / idx_name
               sig_path = out_dir / f"{idx_name}.sig"
-              if idx_path.lstat().st_size > 65_536 or sig_path.lstat().st_size != 64:
+              idx_st = idx_path.lstat()
+              sig_st = sig_path.lstat()
+              if (
+                  not stat.S_ISREG(idx_st.st_mode)
+                  or not stat.S_ISREG(sig_st.st_mode)
+                  or idx_st.st_size < 1
+                  or idx_st.st_size > 65_536
+                  or sig_st.st_size != 64
+              ):
                   raise SystemExit(f"invalid {idx_name} or signature size")
               lines = idx_path.read_text(encoding="utf-8").splitlines()
               if not lines or lines[0] != "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra":
                   raise SystemExit(f"invalid {idx_name} header")
               is_v2 = expected_ver == "2"
+              meta_vals: dict[str, tuple[str, str]] = {}
+              shared_rows: list[str] = []
 
               for lineno, line in enumerate(lines[1:], start=2):
                   cols = line.split("\t")
@@ -803,14 +855,20 @@ jobs:
                   if kind == "meta":
                       if key == "schema_version" and sha_val != expected_ver:
                           raise SystemExit(f"{idx_name}:{lineno}: schema_version mismatch")
+                      elif key in ("signed_at", "3dsdb_commit"):
+                          meta_vals[key] = (sha_val, extra)
                       continue
                   if kind == "desc":
                       if not slug_re.match(key) or not hex64_re.match(sha_val):
                           raise SystemExit(f"{idx_name}:{lineno}: invalid desc row")
                       manifest_rel = f"desc/{key}/manifest.tsv"
                       manifest_path = out_dir / manifest_rel
-                      if not manifest_path.exists() or not stat.S_ISREG(manifest_path.lstat().st_mode):
-                          raise SystemExit(f"missing or non-regular {manifest_path}")
+                      try:
+                          m_st = manifest_path.lstat()
+                      except OSError:
+                          raise SystemExit(f"missing {manifest_path}") from None
+                      if not stat.S_ISREG(m_st.st_mode) or m_st.st_size < 1 or m_st.st_size > 65_536:
+                          raise SystemExit(f"{manifest_path}: non-regular or size {m_st.st_size} out of bounds")
                       m_bytes = manifest_path.read_bytes()
                       if len(m_bytes) > 65_536 or hashlib.sha256(m_bytes).hexdigest() != sha_val:
                           raise SystemExit(f"{manifest_path}: manifest sha256 or size mismatch")
@@ -827,10 +885,16 @@ jobs:
                           if len(mcols) != 6 or mcols[0] != f"{idx:02x}" or not hex64_re.match(mcols[5]):
                               raise SystemExit(f"{manifest_path}: invalid shard row {idx}")
                           s_raw, s_z, s_keys = int(mcols[1]), int(mcols[2]), int(mcols[3])
+                          if s_raw > 32_768 or s_z > 16_384:
+                              raise SystemExit(f"{manifest_path}: shard row {idx} exceeds size bounds")
                           shard_rel = f"desc/{key}/{idx:02x}.z"
                           shard_path = out_dir / shard_rel
-                          if not shard_path.exists() or not stat.S_ISREG(shard_path.lstat().st_mode):
-                              raise SystemExit(f"missing or non-regular shard {shard_path}")
+                          try:
+                              s_st = shard_path.lstat()
+                          except OSError:
+                              raise SystemExit(f"missing shard {shard_path}") from None
+                          if not stat.S_ISREG(s_st.st_mode) or s_st.st_size != s_z:
+                              raise SystemExit(f"{shard_path}: non-regular or size mismatch")
                           blob = shard_path.read_bytes()
                           if len(blob) != s_z or hashlib.sha256(blob).hexdigest() != mcols[5]:
                               raise SystemExit(f"{shard_path}: shard size or sha256 mismatch")
@@ -840,28 +904,66 @@ jobs:
                           sum_keys += s_keys
                       if (sum_raw, sum_z, sum_keys) != (int(raw_s), int(packed_s), int(count_s)):
                           raise SystemExit(f"{manifest_path}: aggregate totals disagree with {idx_name}")
+                      shared_rows.append(line)
                   elif kind == "desc_pack" and is_v2:
                       if not slug_re.match(key) or not hex64_re.match(sha_val):
                           raise SystemExit(f"{idx_name}:{lineno}: invalid desc_pack row")
                       pairs = parse_extra(extra)
                       rel = f"desc/{key}.kgbd"
-                      if pairs.get("format") != "kgbd1z32" or pairs.get("path") != rel:
+                      if pairs.get("format") != "kgbd1z32" or pairs.get("path") != rel or "max_block_z" not in pairs:
                           raise SystemExit(f"{idx_name}:{lineno}: invalid desc_pack extra")
+                      want_packed = int(packed_s)
+                      want_max_z = int(pairs["max_block_z"])
+                      if want_packed < 32 or want_packed > 8_388_608 or want_max_z > 32_768:
+                          raise SystemExit(f"{idx_name}:{lineno}: desc_pack size bounds invalid")
                       p = out_dir / rel
-                      if not p.exists() or not stat.S_ISREG(p.lstat().st_mode):
-                          raise SystemExit(f"missing or non-regular {p}")
+                      try:
+                          p_st = p.lstat()
+                      except OSError:
+                          raise SystemExit(f"missing {p}") from None
+                      if not stat.S_ISREG(p_st.st_mode) or p_st.st_size != want_packed:
+                          raise SystemExit(f"{p}: non-regular or size mismatch ({p_st.st_size} != {want_packed})")
                       blob = p.read_bytes()
-                      if len(blob) != int(packed_s) or len(blob) < 32 or len(blob) > 8_388_608:
-                          raise SystemExit(f"{p}: size mismatch or out of bounds")
-                      if hashlib.sha256(blob).hexdigest() != sha_val:
-                          raise SystemExit(f"{p}: sha256 mismatch")
-                      magic, _flags, entry_sz, entry_cnt, blk_cnt, _bt_off, _data_off, hdr_crc = struct.unpack_from(
+                      if len(blob) != want_packed or hashlib.sha256(blob).hexdigest() != sha_val:
+                          raise SystemExit(f"{p}: sha256 or size mismatch")
+                      magic, flags, entry_sz, entry_cnt, blk_cnt, bt_off, data_off, hdr_crc = struct.unpack_from(
                           "<8sHHIIIII", blob, 0
                       )
-                      if magic != b"KGBD1Z32" or entry_sz != 20 or entry_cnt != int(count_s) or blk_cnt != int(pairs["blocks"]):
+                      expected_bt = 32 + entry_cnt * 20
+                      expected_data = expected_bt + blk_cnt * 16
+                      if (
+                          magic != b"KGBD1Z32"
+                          or flags != 0
+                          or entry_sz != 20
+                          or entry_cnt != int(count_s)
+                          or entry_cnt > 65_536
+                          or blk_cnt != int(pairs["blocks"])
+                          or blk_cnt > 4_096
+                          or bt_off != expected_bt
+                          or data_off != expected_data
+                          or data_off > len(blob)
+                      ):
                           raise SystemExit(f"{p}: KGBD1Z32 header fields mismatch")
                       if (zlib.crc32(blob[:28]) & 0xFFFF_FFFF) != hdr_crc:
                           raise SystemExit(f"{p}: KGBD1Z32 header CRC32 mismatch")
+                      cursor = data_off
+                      actual_max_z = 0
+                      for bidx in range(blk_cnt):
+                          file_off, z_len, raw_len, _raw_crc = struct.unpack_from("<IIII", blob, bt_off + bidx * 16)
+                          if (
+                              file_off != cursor
+                              or raw_len == 0
+                              or raw_len > 32_768
+                              or z_len < 6
+                              or z_len > 32_768
+                              or file_off + z_len > len(blob)
+                          ):
+                              raise SystemExit(f"{p}: block #{bidx} directory out of bounds")
+                          cursor += z_len
+                          if z_len > actual_max_z:
+                              actual_max_z = z_len
+                      if cursor != len(blob) or actual_max_z != want_max_z:
+                          raise SystemExit(f"{p}: block extent or max_block_z mismatch")
                       expected_dirs.add("desc")
                       expected_files.add(rel)
                   elif kind == "shots":
@@ -873,7 +975,16 @@ jobs:
                           raise SystemExit(f"{idx_name}:{lineno}: invalid shots extra")
                       expected_dirs.add("shots")
                       expected_files.add(rel)
-                      verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
+                      verify_gzip_file(
+                          out_dir / rel,
+                          sha_val,
+                          int(raw_s),
+                          pairs["packed_sha256"],
+                          int(packed_s),
+                          max_packed=131_072,
+                          max_raw=524_288,
+                      )
+                      shared_rows.append(line)
                   elif kind == "collections":
                       if key != "all" or not hex64_re.match(sha_val):
                           raise SystemExit(f"{idx_name}:{lineno}: invalid collections row")
@@ -888,6 +999,7 @@ jobs:
                           pairs["packed_sha256"],
                           int(packed_s),
                       )
+                      shared_rows.append(line)
                   elif kind == "hub" and is_v2:
                       if key != "all" or not hex64_re.match(sha_val):
                           raise SystemExit(f"{idx_name}:{lineno}: invalid hub row")
@@ -902,7 +1014,7 @@ jobs:
                           pairs["packed_sha256"],
                           int(packed_s),
                           max_packed=98_304,
-                          max_raw=524_288,
+                          max_raw=393_216,
                       )
                   elif kind == "ranks":
                       if not slug_re.match(key) or not hex64_re.match(sha_val):
@@ -924,9 +1036,12 @@ jobs:
                           verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
                   else:
                       raise SystemExit(f"{idx_name}:{lineno}: unexpected kind {kind!r}")
+              return meta_vals, shared_rows
 
-          verify_index_bundle("store.index.tsv", "1")
-          verify_index_bundle("store.index.v2.tsv", "2")
+          meta_v1, shared_v1 = verify_index_bundle("store.index.tsv", "1")
+          meta_v2, shared_v2 = verify_index_bundle("store.index.v2.tsv", "2")
+          if meta_v1 != meta_v2 or shared_v1 != shared_v2:
+              raise SystemExit("v1/v2 signed manifests diverge on meta or shared rows")
 
           if actual_files != expected_files:
               extra_f = sorted(actual_files - expected_files)

@@ -105,6 +105,8 @@ def load_entries_from_shards(platform_dir: Path) -> list[DescEntry]:
     manifest_path = platform_dir / "manifest.tsv"
     if not manifest_path.is_file():
         raise ValueError(f"missing shard manifest: {manifest_path}")
+    if manifest_path.stat().st_size > common.MAX_MANIFEST_BYTES:
+        raise ValueError(f"{manifest_path}: size exceeds limit {common.MAX_MANIFEST_BYTES}")
     rows = common.validate_manifest_bytes(manifest_path.read_bytes(), context=str(manifest_path))
 
     entries: list[DescEntry] = []
@@ -113,8 +115,11 @@ def load_entries_from_shards(platform_dir: Path) -> list[DescEntry]:
         shard_path = platform_dir / f"{idx:02x}.z"
         if not shard_path.is_file():
             raise ValueError(f"missing shard file: {shard_path}")
+        want_z = int(row["z_bytes"])
+        if shard_path.stat().st_size != want_z:
+            raise ValueError(f"{shard_path}: z_bytes mismatch")
         blob = shard_path.read_bytes()
-        if len(blob) != int(row["z_bytes"]):
+        if len(blob) != want_z:
             raise ValueError(f"{shard_path}: z_bytes mismatch")
         if common.sha256_bytes(blob) != row["sha256"]:
             raise ValueError(f"{shard_path}: sha256 mismatch")
@@ -188,6 +193,9 @@ def pack_desc_entries(entries: list[DescEntry]) -> tuple[bytes, dict]:
                 raise ValueError(f"{entry.key}: invalid shot_count {entry.shot_count}")
             if entry.shot_folder not in v2.SHOT_FOLDER_TO_U8 or not entry.shot_folder:
                 raise ValueError(f"{entry.key}: invalid shot_folder {entry.shot_folder!r}")
+            shot_target = entry.shot_id or entry.key.upper()
+            if not common.TITLE_ID_RE.match(shot_target):
+                raise ValueError(f"{entry.key}: invalid 16-hex shot target {shot_target!r}")
             shot_folder_u8 = v2.SHOT_FOLDER_TO_U8[entry.shot_folder]
             shot_count_u8 = entry.shot_count
         else:
@@ -215,21 +223,43 @@ def pack_desc_entries(entries: list[DescEntry]) -> tuple[bytes, dict]:
     # Deterministically sort unique records by (lang, source, text, shot_id) for optimal deflate ratio.
     ordered_recs = sorted(unique_meta.keys(), key=lambda rec: unique_meta[rec])
 
-    # Greedily pack unique records into <= 32 KiB raw blocks.
+    # Pack unique records into <= 32 KiB raw and compressed blocks.
     raw_blocks: list[bytes] = []
+    z_blocks: list[bytes] = []
     rec_loc: dict[bytes, tuple[int, int, int]] = {}
-    cur_block = bytearray()
 
-    for rec in ordered_recs:
-        if cur_block and len(cur_block) + len(rec) > v2.MAX_DESC_PACK_BLOCK_RAW:
-            raw_blocks.append(bytes(cur_block))
-            cur_block = bytearray()
+    pos = 0
+    total_recs = len(ordered_recs)
+    while pos < total_recs:
+        block_recs: list[bytes] = []
+        raw_len = 0
+        while pos < total_recs:
+            rec = ordered_recs[pos]
+            if block_recs and raw_len + len(rec) > v2.MAX_DESC_PACK_BLOCK_RAW:
+                break
+            block_recs.append(rec)
+            raw_len += len(rec)
+            pos += 1
+
+        raw_block = b"".join(block_recs)
+        z_block = common.compress_zlib(raw_block)
+        while len(z_block) > v2.MAX_DESC_PACK_BLOCK_Z:
+            if len(block_recs) <= 1:
+                raise ValueError(
+                    f"single record compressed size {len(z_block)} exceeds limit {v2.MAX_DESC_PACK_BLOCK_Z}"
+                )
+            block_recs.pop()
+            pos -= 1
+            raw_block = b"".join(block_recs)
+            z_block = common.compress_zlib(raw_block)
+
         bidx = len(raw_blocks)
-        boff = len(cur_block)
-        cur_block.extend(rec)
-        rec_loc[rec] = (bidx, boff, len(rec))
-    if cur_block:
-        raw_blocks.append(bytes(cur_block))
+        boff = 0
+        for rec in block_recs:
+            rec_loc[rec] = (bidx, boff, len(rec))
+            boff += len(rec)
+        raw_blocks.append(raw_block)
+        z_blocks.append(z_block)
 
     block_count = len(raw_blocks)
     if block_count > v2.MAX_DESC_PACK_BLOCKS:
@@ -271,10 +301,8 @@ def pack_desc_entries(entries: list[DescEntry]) -> tuple[bytes, dict]:
         )
 
     block_dir_buf = bytearray(block_count * v2.KGBD_BLOCK_DIR_SIZE)
-    z_blocks: list[bytes] = []
     file_off = data_off
-    for bidx, raw_block in enumerate(raw_blocks):
-        z_block = common.compress_zlib(raw_block)
+    for bidx, (raw_block, z_block) in enumerate(zip(raw_blocks, z_blocks)):
         raw_crc = zlib.crc32(raw_block) & 0xFFFF_FFFF
         struct.pack_into(
             "<IIII",
@@ -285,7 +313,6 @@ def pack_desc_entries(entries: list[DescEntry]) -> tuple[bytes, dict]:
             len(raw_block),
             raw_crc,
         )
-        z_blocks.append(z_block)
         file_off += len(z_block)
 
     blob = header + bytes(index_buf) + bytes(block_dir_buf) + b"".join(z_blocks)

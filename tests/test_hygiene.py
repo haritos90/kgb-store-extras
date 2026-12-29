@@ -754,6 +754,8 @@ class TestRepositoryHygiene(unittest.TestCase):
         self.assertIn("--proto '=https' --proto-redir '=https'", build_runs)
         self.assertIn("--max-filesize", build_runs)
         self.assertNotIn("unzip -p", build_runs)
+        self.assertNotIn('if [ -f "$work/retro-games-info/tables/ranks.index.tsv" ]', build_runs)
+        self.assertIn("ranks.index.tsv.sig", build_runs)
         self.assertIn("PY_RETRO", build_runs)
         self.assertIn("PY_GAMETDB", build_runs)
         for script in (
@@ -806,7 +808,7 @@ class TestRepositoryHygiene(unittest.TestCase):
             "meta\tsigned_at\t1700000000\t0\t0\t0\t\n"
             f"meta\t3dsdb_commit\t{commit}\t0\t0\t0\t{url_tpl}\n"
             f"desc\t3ds\t{sha0}\t1024\t512\t10\tshards=256;max_raw=512;max_z=256;with_desc=10;with_shots=5\n"
-            f"desc_pack\t3ds\t{sha0}\t1024\t512\t10\tformat=kgbd1z32;blocks=1;max_raw=1024;with_desc=10;with_shots=5;path=desc/3ds.kgbd\n"
+            f"desc_pack\t3ds\t{sha0}\t1024\t512\t10\tformat=kgbd1z32;blocks=1;max_block_z=512;with_desc=10;with_shots=5;path=desc/3ds.kgbd\n"
             f"shots\t3ds\t{sha1}\t200\t120\t5\tpacked_sha256={sha2};path=shots/3ds.shots.tsv.gz\n"
             f"collections\tall\t{sha1}\t100\t80\t0\tentries=0;packed_sha256={sha2};path=collections.tsv.gz\n"
             f"hub\tall\t{sha1}\t2000\t800\t10\tshelves=2;rows=10;packed_sha256={sha2};path=discovery.hub.tsv.gz\n"
@@ -836,7 +838,21 @@ class TestRepositoryHygiene(unittest.TestCase):
             ("crlf", valid_index.replace("\n", "\r\n"), valid_index_v2),
             ("v2 row smuggled into v1", valid_index_v2.replace("schema_version\t2", "schema_version\t1"), valid_index_v2),
             ("v1 schema_version in v2", valid_index, valid_index_v2.replace("schema_version\t2", "schema_version\t1")),
+            ("divergent v1/v2 signed_at", valid_index, valid_index_v2.replace("1700000000", "1700000001")),
+            ("divergent v1/v2 3dsdb_commit", valid_index, valid_index_v2.replace(commit, "b" * 40)),
+            ("divergent v1/v2 desc row", valid_index, valid_index_v2.replace(f"desc\t3ds\t{sha0}", f"desc\t3ds\t{sha1}")),
+            ("divergent v1/v2 shots row", valid_index, valid_index_v2.replace("shots\t3ds\t" + sha1, "shots\t3ds\t" + sha0)),
+            ("divergent v1/v2 collections row", valid_index, valid_index_v2.replace("entries=0;", "entries=1;")),
+            ("v2 desc_pack count > 65536", valid_index, valid_index_v2.replace("\t1024\t512\t10\tformat=", "\t1024\t512\t65537\tformat=")),
+            ("v2 desc_pack blocks > 4096", valid_index, valid_index_v2.replace("blocks=1;", "blocks=4097;")),
+            ("v2 desc_pack max_block_z > 32768", valid_index, valid_index_v2.replace("max_block_z=512;", "max_block_z=32769;")),
+            ("v2 desc_pack legacy max_raw", valid_index, valid_index_v2.replace("max_block_z=512;", "max_raw=512;")),
+            ("v2 hub count > 1500", valid_index, valid_index_v2.replace("\t2000\t800\t10\t", "\t2000\t800\t1501\t")),
             ("v2 hub > 96 KiB", valid_index, valid_index_v2.replace("\t2000\t800\t10\t", "\t2000\t98305\t10\t")),
+            ("v2 hub raw > 384 KiB", valid_index, valid_index_v2.replace("\t2000\t800\t10\t", "\t393217\t800\t10\t")),
+            ("v2 ranks count > 32768", valid_index, valid_index_v2.replace("\t500\t200\t5\tschema=2;", "\t500\t200\t32769\tschema=2;")),
+            ("v2 ranks packed > 256 KiB", valid_index, valid_index_v2.replace("\t500\t200\t5\tschema=2;", "\t500\t262145\t5\tschema=2;")),
+            ("v2 ranks raw > 1 MiB", valid_index, valid_index_v2.replace("\t500\t200\t5\tschema=2;", "\t1048577\t200\t5\tschema=2;")),
             ("v2 ranks missing schema=2", valid_index, valid_index_v2.replace("schema=2;", "")),
         )
         for label, payload_v1, payload_v2 in bad_cases:
@@ -960,7 +976,7 @@ class TestRepositoryHygiene(unittest.TestCase):
                 f"meta\t3dsdb_commit\t{'a' * 40}\t0\t0\t0\t{url_tpl}\n"
                 + common_desc_shots_col
                 + f"desc_pack\t3ds\t{hashlib.sha256(pack_bytes).hexdigest()}\t0\t{len(pack_bytes)}\t0\t"
-                + "format=kgbd1z32;blocks=0;max_raw=0;with_desc=0;with_shots=0;path=desc/3ds.kgbd\n"
+                + "format=kgbd1z32;blocks=0;max_block_z=0;with_desc=0;with_shots=0;path=desc/3ds.kgbd\n"
                 + shots_line
                 + col_line
                 + f"hub\tall\t{hashlib.sha256(hub_raw).hexdigest()}\t{len(hub_raw)}\t{len(hub_gz)}\t0\t"
@@ -1029,6 +1045,21 @@ class TestRepositoryHygiene(unittest.TestCase):
         def mutate_missing_shard(w: Path) -> None:
             (w / "out" / "desc" / "3ds" / "ff.z").unlink()
 
+        def mutate_kgbd_header(w: Path, *, flags: int = 0, bt_off: int = 32, data_off: int = 32) -> None:
+            import struct
+            import zlib
+
+            p = w / "out" / "desc" / "3ds.kgbd"
+            old_sha = hashlib.sha256(p.read_bytes()).hexdigest()
+            hdr28 = struct.pack("<8sHHIIII", b"KGBD1Z32", flags, 20, 0, 0, bt_off, data_off)
+            new_blob = hdr28 + struct.pack("<I", zlib.crc32(hdr28) & 0xFFFF_FFFF)
+            p.write_bytes(new_blob)
+            idx_v2 = w / "out" / "store.index.v2.tsv"
+            idx_v2.write_text(
+                idx_v2.read_text(encoding="utf-8").replace(old_sha, hashlib.sha256(new_blob).hexdigest()),
+                encoding="utf-8",
+            )
+
         for label, mutator in (
             ("smuggled file in out/desc/3ds", mutate_smuggled_desc),
             ("smuggled file in out/shots", mutate_smuggled_shots),
@@ -1036,6 +1067,9 @@ class TestRepositoryHygiene(unittest.TestCase):
             ("symlinked shard file", mutate_symlink_shard),
             ("tampered shard hash", mutate_tampered_shard),
             ("tampered kgbd pack", mutate_tampered_kgbd),
+            ("kgbd non-zero header flags", lambda w: mutate_kgbd_header(w, flags=1)),
+            ("kgbd invalid block_table_off", lambda w: mutate_kgbd_header(w, bt_off=36)),
+            ("kgbd invalid data_off", lambda w: mutate_kgbd_header(w, data_off=28)),
             ("tampered hub gzip", mutate_tampered_hub),
             ("tampered shots gzip", mutate_tampered_shots),
             ("missing shard", mutate_missing_shard),
@@ -1147,16 +1181,38 @@ class TestRepositoryHygiene(unittest.TestCase):
             (tdir / "index.tsv").write_text("\n".join(idx_lines) + "\n", encoding="utf-8")
             (tdir / "index.tsv.sig").write_bytes(b"\x22" * 64)
 
+            ranks_raw = b"key\tra_game_id\tplayers\tachievements\tpoints\ttrue_ratio\thardcore_players\n12345678\t1\t50\t10\t100\t1.20\t20\n"
+            ranks_gz = gzip.compress(ranks_raw, compresslevel=9, mtime=0)
+            (tdir / "gba.ranks.tsv.gz").write_bytes(ranks_gz)
+            (tdir / "ranks.index.tsv").write_text(
+                "table\trows\tsha256\tbytes\tpacked\n"
+                f"gba.ranks\t1\t{hashlib.sha256(ranks_raw).hexdigest()}\t{len(ranks_raw)}\t{len(ranks_gz)}\n",
+                encoding="utf-8",
+            )
+            (tdir / "ranks.index.tsv.sig").write_bytes(b"\x33" * 64)
+
             ok = run_retro(tdir)
             self.assertEqual(ok.returncode, 0, msg=ok.stderr)
+
+            # Missing ranks.index.tsv or ranks.index.tsv.sig must fail unconditionally!
+            (tdir / "ranks.index.tsv.sig").unlink()
+            missing_sig = run_retro(tdir)
+            self.assertNotEqual(missing_sig.returncode, 0, "retro verifier accepted missing ranks.index.tsv.sig")
+            (tdir / "ranks.index.tsv.sig").write_bytes(b"\x33" * 64)
 
             # Tampering non-nds/dsi table (gba.tsv) must fail!
             (tdir / "gba.tsv").write_bytes(b"crc\tname\n99999999\tTampered GBA\n")
             bad = run_retro(tdir)
             self.assertNotEqual(bad.returncode, 0, "retro verifier failed to catch tampered gba.tsv")
 
-            # Restore gba.tsv and add an unlisted rogue table -> must fail!
+            # Restore gba.tsv and tamper gba.ranks.tsv.gz -> must fail!
             (tdir / "gba.tsv").write_bytes(blobs["gba"])
+            (tdir / "gba.ranks.tsv.gz").write_bytes(ranks_gz + b"\x00")
+            bad_rk = run_retro(tdir)
+            self.assertNotEqual(bad_rk.returncode, 0, "retro verifier accepted size-mismatched gba.ranks.tsv.gz")
+
+            # Restore gba.ranks.tsv.gz and add an unlisted rogue table -> must fail!
+            (tdir / "gba.ranks.tsv.gz").write_bytes(ranks_gz)
             (tdir / "rogue.tsv").write_bytes(b"crc\tname\n")
             bad2 = run_retro(tdir)
             self.assertNotEqual(bad2.returncode, 0, "retro verifier accepted unlisted rogue.tsv")

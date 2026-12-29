@@ -3,6 +3,7 @@
 
 import hashlib
 import importlib.util
+import random
 import struct
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD_DESC_PACK = ROOT / "scripts" / "build_desc_pack.py"
@@ -102,12 +104,82 @@ class TestBuildDescPack(unittest.TestCase):
         blob, stats = self.mod.pack_desc_entries(entries)
         self.assertGreaterEqual(stats["block_count"], 3)
         self.assertLessEqual(stats["max_raw"], 32_768)
+        self.assertLessEqual(stats["max_block_z"], 32_768)
         self.mod.verify_round_trip(blob, entries)
+
+    def test_golden_shot_folder_encoding_all_variants(self):
+        DescEntry = self.mod.DescEntry
+        # Canonical wire vector: 0=none, 1..=7 = ShotFolder as u8 + 1.
+        golden = [
+            ("00040000AAA00000", "", 0, 0),
+            ("00040000AAA00001", "base", 1, 1),
+            ("00040000AAA00002", "digital-demos", 2, 2),
+            ("00040000AAA00003", "dsiware", 3, 3),
+            ("00040000AAA00004", "kiosk-demos", 4, 4),
+            ("00040000AAA00005", "region-free", 5, 5),
+            ("00040000AAA00006", "unknown-other", 6, 6),
+            ("00040000AAA00007", "virtual-console", 7, 7),
+        ]
+        entries = [
+            DescEntry(tid, "3dsdb", "en", f"Golden text for {folder or 'none'}.", folder, count, "")
+            for tid, folder, count, _ in golden
+        ]
+        blob, _ = self.mod.pack_desc_entries(entries)
+
+        by_pair = {}
+        for idx in range(len(entries)):
+            kh, _bidx, _boff, _rlen, sfolder, scnt, kcrc = struct.unpack_from("<QHHHBBI", blob, 32 + idx * 20)
+            by_pair[(kh, kcrc)] = (sfolder, scnt)
+
+        for tid, _folder, count, want_u8 in golden:
+            pair = self.v2.desc_pack_key_hashes(tid)
+            self.assertEqual(by_pair[pair], (want_u8, count), msg=f"mismatch for {tid}")
+        self.mod.verify_round_trip(blob, entries)
+
+    def test_splits_blocks_when_compressed_size_exceeds_limit_and_enforces_ws1_caps(self):
+        self.assertEqual(self.v2.MAX_DESC_PACK_ENTRIES, 65_536)
+        self.assertEqual(self.v2.MAX_DESC_PACK_BLOCKS, 4_096)
+        self.assertEqual(self.v2.MAX_DESC_PACK_BLOCK_Z, 32_768)
+
+        DescEntry = self.mod.DescEntry
+        rng = random.Random(42)
+        alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 "
+        entries = [
+            DescEntry(
+                f"00040000BBB0{i:04X}",
+                "gametdb",
+                "en",
+                "".join(rng.choice(alphabet) for _ in range(1800)),
+                "",
+                0,
+                "",
+            )
+            for i in range(10)
+        ]
+        # Force compressed-block split by setting a tighter z_len cap than raw_len.
+        with mock.patch.object(self.v2, "MAX_DESC_PACK_BLOCK_Z", 4_096):
+            blob, stats = self.mod.pack_desc_entries(entries)
+            self.assertGreaterEqual(stats["block_count"], 3)
+            self.assertLessEqual(stats["max_block_z"], 4_096)
+            self.mod.verify_round_trip(blob, entries)
+
+    def test_rejects_non_title_id_shot_target_when_shot_count_nonzero(self):
+        DescEntry = self.mod.DescEntry
+        with self.assertRaises(ValueError):
+            self.mod.pack_desc_entries(
+                [DescEntry("ABCD", "gametdb", "en", "Sample description.", "base", 1, "")]
+            )
+        # Passing an explicit 16-hex shot_id for a 4-char serial must succeed.
+        blob, stats = self.mod.pack_desc_entries(
+            [DescEntry("ABCD", "gametdb", "en", "Sample description.", "dsiware", 1, "00048004FFF00100")]
+        )
+        self.assertEqual(stats["with_shots"], 1)
+        self.assertIsNotNone(self.mod.lookup_desc_pack(blob, "ABCD"))
 
     def test_corrupted_header_block_and_trailing_bytes_rejected(self):
         DescEntry = self.mod.DescEntry
         blob, _ = self.mod.pack_desc_entries(
-            [DescEntry("ABCD", "gametdb", "en", "Sample description.", "base", 1, "")]
+            [DescEntry("00040000FFF00100", "gametdb", "en", "Sample description.", "base", 1, "")]
         )
 
         # Bad magic.

@@ -36,10 +36,10 @@ KGBD_NO_BLOCK = 0xFFFF
 KGBD_REC_FLAG_SHOT_TID = 0x01
 
 MAX_DESC_PACK_BYTES = 8_388_608
-MAX_DESC_PACK_ENTRIES = 131_072
-MAX_DESC_PACK_BLOCKS = 65_534
+MAX_DESC_PACK_ENTRIES = 65_536
+MAX_DESC_PACK_BLOCKS = 4_096
 MAX_DESC_PACK_BLOCK_RAW = 32_768
-MAX_DESC_PACK_BLOCK_Z = 32_832
+MAX_DESC_PACK_BLOCK_Z = 32_768
 MAX_DESC_PACK_REC_LEN = 4_112
 
 SHOT_FOLDER_TO_U8: dict[str, int] = {
@@ -101,8 +101,9 @@ MOOD_BITS: dict[str, int] = {
 
 HUB_HEADER = "kgb-hub\t1"
 MAX_HUB_PACKED_BYTES = 98_304
-MAX_HUB_RAW_BYTES = 524_288
+MAX_HUB_RAW_BYTES = 393_216
 MAX_HUB_SHELVES = 32
+MAX_HUB_SHELF_ITEMS = 500
 MAX_HUB_GAMES = 1_500
 MAX_HUB_ROWS = 4_096
 MAX_HUB_SHELF_ID_LEN = 32
@@ -124,6 +125,32 @@ ALLOWED_HUB_SHELF_KINDS = frozenset(
         "era",
         "collection",
         "hidden_gems",
+    }
+)
+
+ALLOWED_HUB_GENRES = frozenset(
+    {
+        "action",
+        "adventure",
+        "arcade",
+        "board",
+        "communication",
+        "education",
+        "fighting",
+        "lifestyle",
+        "multiplayer",
+        "music",
+        "party",
+        "platformer",
+        "puzzle",
+        "racing",
+        "rpg",
+        "shooter",
+        "simulation",
+        "sports",
+        "strategy",
+        "training",
+        "utility",
     }
 )
 
@@ -248,6 +275,7 @@ def verify_desc_pack_bytes(blob: bytes, *, context: str = "desc.kgbd") -> dict:
     cursor = data_off
     total_raw = 0
     max_raw = 0
+    max_block_z = 0
     for bidx in range(block_count):
         off = block_table_off + bidx * KGBD_BLOCK_DIR_SIZE
         file_off, z_len, raw_len, raw_crc = struct.unpack_from("<IIII", blob, off)
@@ -273,6 +301,7 @@ def verify_desc_pack_bytes(blob: bytes, *, context: str = "desc.kgbd") -> dict:
         cursor += z_len
         total_raw += raw_len
         max_raw = max(max_raw, raw_len)
+        max_block_z = max(max_block_z, z_len)
 
     if cursor != size:
         raise ValueError(f"{context}: trailing bytes after blocks ({size - cursor} B)")
@@ -359,45 +388,39 @@ def verify_desc_pack_bytes(blob: bytes, *, context: str = "desc.kgbd") -> dict:
         "entry_count": entry_count,
         "block_count": block_count,
         "max_raw": max_raw,
+        "max_block_z": max_block_z,
         "with_desc": with_desc,
         "with_shots": with_shots,
         "unique_records": len(checked_slices),
     }
 
 
-def verify_ranks_v2_file(ranks_path: Path) -> tuple[str, str, int, int, int, str]:
-    """Verify an 11-column `ranks/v2/<sys>.ranks.tsv.gz` file."""
-    name = ranks_path.name
-    if not name.endswith(".ranks.tsv.gz"):
-        raise ValueError(f"unexpected ranks v2 filename: {name}")
-    platform = name[: -len(".ranks.tsv.gz")]
-    common.validate_slug_ascii(platform, common.MAX_PLATFORM_LEN, context=f"{ranks_path} platform")
-
-    packed = ranks_path.read_bytes()
+def verify_ranks_v2_packed(packed: bytes, *, context: str = "ranks.tsv.gz") -> tuple[bytes, list[str]]:
+    """Strictly verify packed 11-column v2 ranks gzip bytes and return `(raw, lines)`."""
     raw = common.verify_gzip_stream(
         packed,
         max_packed=common.MAX_RANKS_PACKED_BYTES,
         max_raw=common.MAX_RANKS_RAW_BYTES,
-        context=str(ranks_path),
+        context=context,
     )
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as err:
-        raise ValueError(f"{ranks_path}: invalid UTF-8: {err}") from None
+        raise ValueError(f"{context}: invalid UTF-8: {err}") from None
 
-    lines = common.split_lf_lines(text, context=str(ranks_path))
+    lines = common.split_lf_lines(text, context=context)
     if not lines or lines[0] != RANKS_V2_HEADER:
-        raise ValueError(f"{ranks_path}: invalid ranks v2 header {lines[:1]}")
+        raise ValueError(f"{context}: invalid ranks v2 header {lines[:1]}")
 
     row_lines = lines[1:]
     if len(row_lines) > common.MAX_RANKS_ROWS:
-        raise ValueError(f"{ranks_path}: {len(row_lines)} rows exceed limit {common.MAX_RANKS_ROWS}")
+        raise ValueError(f"{context}: {len(row_lines)} rows exceed limit {common.MAX_RANKS_ROWS}")
 
     prev_key = ""
     for lineno, line in enumerate(row_lines, start=2):
         cols = line.split("\t")
         if len(cols) != 11:
-            raise ValueError(f"{ranks_path}:{lineno}: expected 11 columns, got {len(cols)}")
+            raise ValueError(f"{context}:{lineno}: expected 11 columns, got {len(cols)}")
         (
             key,
             pop_rank_col,
@@ -411,31 +434,51 @@ def verify_ranks_v2_file(ranks_path: Path) -> tuple[str, str, int, int, int, str
             src_col,
             badges_col,
         ) = cols
-        common.validate_ascii_graphic_key(key, max_len=common.MAX_KEY_LEN, context=f"{ranks_path}:{lineno}")
+        common.validate_ascii_graphic_key(key, max_len=common.MAX_KEY_LEN, context=f"{context}:{lineno}")
         if prev_key:
             if key == prev_key:
-                raise ValueError(f"{ranks_path}:{lineno}: duplicate rank key {key!r}")
+                raise ValueError(f"{context}:{lineno}: duplicate rank key {key!r}")
             if key < prev_key:
-                raise ValueError(f"{ranks_path}:{lineno}: unsorted rank key {key!r}")
+                raise ValueError(f"{context}:{lineno}: unsorted rank key {key!r}")
         prev_key = key
 
-        parse_opt_uint(pop_rank_col, min_val=1, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} pop_rank")
-        parse_opt_uint(pop_score_col, min_val=0, max_val=MAX_POP_SCORE, context=f"{ranks_path}:{lineno} pop_score")
-        parse_opt_uint(sales_col, min_val=1, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} sales_k")
-        parse_opt_uint(wiki_col, min_val=1, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} wiki_views_30d")
-        parse_opt_uint(players_col, min_val=0, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} ra_players")
-        parse_opt_uint(ach_col, min_val=0, max_val=common.U16_MAX, context=f"{ranks_path}:{lineno} ra_achievements")
-        parse_opt_uint(points_col, min_val=0, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} ra_points")
-        parse_opt_uint(ratio_col, min_val=0, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} ra_ratio_x100")
-        parse_u32_mask(src_col, max_val=MAX_SIGNAL_SRC, context=f"{ranks_path}:{lineno} signal_src")
-        parse_u32_mask(badges_col, max_val=common.U32_MAX, context=f"{ranks_path}:{lineno} badges_mask")
+        parse_opt_uint(pop_rank_col, min_val=1, max_val=common.U32_MAX, context=f"{context}:{lineno} pop_rank")
+        parse_opt_uint(pop_score_col, min_val=0, max_val=MAX_POP_SCORE, context=f"{context}:{lineno} pop_score")
+        parse_opt_uint(sales_col, min_val=1, max_val=common.U32_MAX, context=f"{context}:{lineno} sales_k")
+        parse_opt_uint(wiki_col, min_val=1, max_val=common.U32_MAX, context=f"{context}:{lineno} wiki_views_30d")
+        parse_opt_uint(players_col, min_val=0, max_val=common.U32_MAX, context=f"{context}:{lineno} ra_players")
+        parse_opt_uint(ach_col, min_val=0, max_val=common.U16_MAX, context=f"{context}:{lineno} ra_achievements")
+        parse_opt_uint(points_col, min_val=0, max_val=common.U32_MAX, context=f"{context}:{lineno} ra_points")
+        parse_opt_uint(ratio_col, min_val=0, max_val=common.U32_MAX, context=f"{context}:{lineno} ra_ratio_x100")
+        parse_u32_mask(src_col, max_val=MAX_SIGNAL_SRC, context=f"{context}:{lineno} signal_src")
+        parse_u32_mask(badges_col, max_val=common.U32_MAX, context=f"{context}:{lineno} badges_mask")
+
+    return raw, lines
+
+
+def verify_ranks_v2_file(ranks_path: Path) -> tuple[str, str, int, int, int, str]:
+    """Verify an 11-column `ranks/v2/<sys>.ranks.tsv.gz` file."""
+    name = ranks_path.name
+    if not name.endswith(".ranks.tsv.gz"):
+        raise ValueError(f"unexpected ranks v2 filename: {name}")
+    platform = name[: -len(".ranks.tsv.gz")]
+    common.validate_slug_ascii(platform, common.MAX_PLATFORM_LEN, context=f"{ranks_path} platform")
+
+    st = ranks_path.stat()
+    if st.st_size > common.MAX_RANKS_PACKED_BYTES:
+        raise ValueError(f"{ranks_path}: size {st.st_size} exceeds limit {common.MAX_RANKS_PACKED_BYTES}")
+    packed = ranks_path.read_bytes()
+    raw, lines = verify_ranks_v2_packed(packed, context=str(ranks_path))
 
     extra = f"schema=2;packed_sha256={common.sha256_bytes(packed)};path=ranks/v2/{name}"
-    return platform, common.sha256_bytes(raw), len(raw), len(packed), len(row_lines), extra
+    return platform, common.sha256_bytes(raw), len(raw), len(packed), len(lines) - 1, extra
 
 
 def verify_hub_file(hub_path: Path) -> tuple[str, int, int, int, str]:
     """Verify `discovery.hub.tsv.gz` (`kgb-hub\\t1`, `S`/`G`/`R` sections, <= 96 KiB packed)."""
+    st = hub_path.stat()
+    if st.st_size > MAX_HUB_PACKED_BYTES:
+        raise ValueError(f"{hub_path}: size {st.st_size} exceeds limit {MAX_HUB_PACKED_BYTES}")
     packed = hub_path.read_bytes()
     raw = common.verify_gzip_stream(
         packed,
@@ -454,9 +497,11 @@ def verify_hub_file(hub_path: Path) -> tuple[str, int, int, int, str]:
 
     section = 0
     shelf_expected: dict[str, int] = {}
+    shelf_platform: dict[str, str] = {}
     shelf_slots: dict[str, list[int]] = {}
     shelf_members: dict[str, set[int]] = {}
     games_seen: set[tuple[str, str]] = set()
+    game_platforms: list[str] = []
     game_count = 0
     row_count = 0
 
@@ -487,9 +532,10 @@ def verify_hub_file(hub_path: Path) -> tuple[str, int, int, int, str]:
                 )
             common.parse_canon_uint(mood_col, min_val=0, max_val=common.U32_MAX, context=f"{hub_path}:{lineno} mood_mask")
             expected = common.parse_canon_uint(
-                count_col, min_val=1, max_val=MAX_HUB_GAMES, context=f"{hub_path}:{lineno} item_count"
+                count_col, min_val=1, max_val=MAX_HUB_SHELF_ITEMS, context=f"{hub_path}:{lineno} item_count"
             )
             shelf_expected[sid] = expected
+            shelf_platform[sid] = platform_filter
             shelf_slots[sid] = []
             shelf_members[sid] = set()
         elif line.startswith("G\t"):
@@ -535,8 +581,16 @@ def verify_hub_file(hub_path: Path) -> tuple[str, int, int, int, str]:
             common.validate_collection_text(
                 publisher, required=False, max_chars=MAX_HUB_PUBLISHER_LEN, context=f"{hub_path}:{lineno} publisher"
             )
-            if genres and (len(genres) > MAX_HUB_GENRES_LEN or not GENRES_RE.match(genres)):
-                raise ValueError(f"{hub_path}:{lineno}: invalid genres {genres!r}")
+            if genres:
+                if len(genres) > MAX_HUB_GENRES_LEN or not GENRES_RE.match(genres):
+                    raise ValueError(f"{hub_path}:{lineno}: invalid genres {genres!r}")
+                seen_genres: set[str] = set()
+                for genre in genres.split("|"):
+                    if genre not in ALLOWED_HUB_GENRES:
+                        raise ValueError(f"{hub_path}:{lineno}: unknown genre {genre!r}")
+                    if genre in seen_genres:
+                        raise ValueError(f"{hub_path}:{lineno}: duplicate genre {genre!r}")
+                    seen_genres.add(genre)
             parse_opt_uint(sales_col, min_val=1, max_val=common.U32_MAX, context=f"{hub_path}:{lineno} sales_k")
             parse_opt_uint(ra_players_col, min_val=0, max_val=common.U32_MAX, context=f"{hub_path}:{lineno} ra_players")
             parse_opt_uint(ra_ach_col, min_val=0, max_val=common.U16_MAX, context=f"{hub_path}:{lineno} ra_ach")
@@ -544,6 +598,7 @@ def verify_hub_file(hub_path: Path) -> tuple[str, int, int, int, str]:
             parse_u32_mask(mood_col, max_val=common.U32_MAX, context=f"{hub_path}:{lineno} mood_mask")
             if icon_col and not ICON_HASH_RE.match(icon_col):
                 raise ValueError(f"{hub_path}:{lineno}: invalid icon_hash_hex {icon_col!r}")
+            game_platforms.append(platform)
             game_count += 1
         elif line.startswith("R\t"):
             section = 2
@@ -556,13 +611,18 @@ def verify_hub_file(hub_path: Path) -> tuple[str, int, int, int, str]:
             if sid not in shelf_expected:
                 raise ValueError(f"{hub_path}:{lineno}: R row references unknown shelf {sid!r}")
             slot = common.parse_canon_uint(
-                rank_col, min_val=1, max_val=MAX_HUB_GAMES, context=f"{hub_path}:{lineno} slot_rank"
+                rank_col, min_val=1, max_val=MAX_HUB_SHELF_ITEMS, context=f"{hub_path}:{lineno} slot_rank"
             )
             gidx = common.parse_canon_uint(
                 gidx_col, min_val=0, max_val=MAX_HUB_GAMES - 1, context=f"{hub_path}:{lineno} game_idx"
             )
             if gidx >= game_count:
                 raise ValueError(f"{hub_path}:{lineno}: game_idx {gidx} out of bounds for {game_count} games")
+            plat_filter = shelf_platform[sid]
+            if plat_filter and game_platforms[gidx] != plat_filter:
+                raise ValueError(
+                    f"{hub_path}:{lineno}: game_idx {gidx} platform {game_platforms[gidx]!r} != shelf filter {plat_filter!r}"
+                )
             if gidx in shelf_members[sid]:
                 raise ValueError(f"{hub_path}:{lineno}: duplicate game_idx {gidx} in shelf {sid!r}")
             common.validate_collection_text(

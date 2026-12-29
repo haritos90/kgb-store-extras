@@ -65,6 +65,9 @@ python3 -I -B scripts/build_shards.py \
   --nds-tsv path/to/retro-games-info/tables/nds.tsv \
   --dsi-tsv path/to/retro-games-info/tables/dsi.tsv
 
+python3 -I -B scripts/build_desc_pack.py \
+  --desc-dir out/desc
+
 python3 -I -B scripts/build_collections.py \
   --collections-dir collections \
   --audit-dir audit \
@@ -72,16 +75,33 @@ python3 -I -B scripts/build_collections.py \
   --retro-dir path/to/retro-games-info/tables \
   --out out/collections.tsv.gz
 
+python3 -I -B scripts/build_ranks_v2.py \
+  --games-tsv path/to/3ds-games-info/games.tsv \
+  --retro-dir path/to/retro-games-info/tables \
+  --sales-ir data/sales_ir.tsv \
+  --mood-tags data/mood_tags.tsv \
+  --collections-dir collections \
+  --out-dir out/ranks/v2
+
+python3 -I -B scripts/build_hub.py \
+  --games-tsv path/to/3ds-games-info/games.tsv \
+  --retro-dir path/to/retro-games-info/tables \
+  --ranks-v2-dir out/ranks/v2 \
+  --mood-tags data/mood_tags.tsv \
+  --out out/discovery.hub.tsv.gz
+
 SOURCE_DATE_EPOCH=1700000000 python3 -I -B scripts/build_index.py \
   --data-dir out \
   --3dsdb-commit 657f94d9c57ffab3fd653d11ac0364120f9ddb35 \
-  --out out/store.index.tsv
+  --out out/store.index.tsv \
+  --out-v2 out/store.index.v2.tsv
 ```
 
-When signed at publish time with an Ed25519 key matching `store.pub`, clients verify `store.index.tsv` with OpenSSL 3+ or `ed25519-compact`:
+When signed at publish time with an Ed25519 key matching `store.pub`, clients verify `store.index.tsv` and `store.index.v2.tsv` with OpenSSL 3+ or `ed25519-compact`:
 
 ```sh
 openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig
+openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.v2.tsv -sigfile store.index.v2.tsv.sig
 ```
 
 Run the offline automated test suite and linter:
@@ -95,9 +115,9 @@ bash tests/run.sh
 The [`.github/workflows/update.yml`](.github/workflows/update.yml) workflow runs weekly on schedule and can also be triggered manually via `workflow_dispatch`. Manual runs default to `publish=false` (dry-run mode), running `test` and `build` and uploading the generated bundle without requiring signing credentials; setting `publish=true` (or running on schedule) executes the full `test` -> `build` -> `sign` -> `publish` pipeline.
 
 - **`test`**: Calls [`.github/workflows/test.yml`](.github/workflows/test.yml) to lint scripts and run the offline test suite.
-- **`build`** (`contents: read`): Fetches `haritos90/3ds-games-info` and `haritos90/retro-games-info` (verifying pinned `table.pub` fingerprints and all table hashes), a blobless sparse checkout of `ghost-land/3dsdb` (resolving its exact 40-hex commit SHA without downloading image blobs), and GameTDB `3dstdb.xml` / `dstdb.xml` over HTTPS with bounded zip extraction; builds `desc/`, `shots/`, `collections.tsv.gz`, and `store.index.tsv`; detects no-op builds (`changed=false`) to skip unnecessary signing; and uploads the artifact bundle.
-- **`sign`** (`environment: release`, `contents: read`, `refs/heads/main` only): Sparse-checkouts only `/store.pub`, downloads `store.index.tsv`, validates its schema and bounds before accessing `STORE_SIGNING_KEY`, signs it atomically, verifies the 64-byte `store.index.tsv.sig` against `store.pub`, and uploads the signature.
-- **`publish`** (`contents: write`, `refs/heads/main` only): Checks out with `persist-credentials: false`, verifies every file under `out/` against the signed `store.index.tsv` and 256-row shard manifests before installing, stages updates and runs the offline test and validation suite without installing third-party packages, and pushes to `main` using an ephemeral per-command auth header only when artifacts changed.
+- **`build`** (`contents: read`): Fetches `haritos90/3ds-games-info` and `haritos90/retro-games-info` (verifying pinned `table.pub` fingerprints, `index.tsv`, `ranks.index.tsv`, and all table/ranks hashes), a blobless sparse checkout of `ghost-land/3dsdb` (resolving its exact 40-hex commit SHA without downloading image blobs), and GameTDB `3dstdb.xml` / `dstdb.xml` over HTTPS with bounded zip extraction; builds `desc/` shards, `desc/<sys>.kgbd` solid packs, `shots/`, `collections.tsv.gz`, `ranks/v2/`, `discovery.hub.tsv.gz`, `store.index.tsv` (v1), and `store.index.v2.tsv` (v2); detects no-op builds (`changed=false`) to skip unnecessary signing; and uploads the artifact bundle.
+- **`sign`** (`environment: release`, `contents: read`, `refs/heads/main` only): Sparse-checkouts only `/store.pub`, downloads both `store.index.tsv` and `store.index.v2.tsv`, validates their schemas, size/count bounds, and v1/v2 cross-manifest parity before accessing `STORE_SIGNING_KEY`, signs both atomically, verifies both 64-byte signatures against `store.pub`, and uploads `store.index.tsv.sig` and `store.index.v2.tsv.sig`.
+- **`publish`** (`contents: write`, `refs/heads/main` only): Checks out with `persist-credentials: false`, verifies every v1 and v2 artifact under `out/` against the signed `store.index.tsv`, `store.index.v2.tsv`, 256-row shard manifests, and `KGBD1-Z32` pack headers before installing, stages updates and runs the offline test and validation suite without installing third-party packages, and pushes to `main` using an ephemeral per-command auth header only when artifacts changed.
 
 To enable signing and publishing, commit the Ed25519 public key as `store.pub` at the repository root and configure the matching private PEM as the `STORE_SIGNING_KEY` secret in the repository's `release` environment.
 

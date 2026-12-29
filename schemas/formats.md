@@ -107,10 +107,10 @@ Each supported platform emits a single deterministic little-endian binary pack `
 
 ### 6.1 Binary layout
 
-1. **Header (`32 B`, little-endian)**: `magic` (`b"KGBD1Z32"`, `0..8`), `flags: u16 = 0` (`8..10`), `entry_size: u16 = 20` (`10..12`), `entry_count: u32` (`12..16`), `block_count: u32` (`16..20`, `<= 65534`), `block_table_off: u32 = 32 + entry_count * 20` (`20..24`), `data_off: u32 = block_table_off + block_count * 16` (`24..28`), `header_crc32: u32` IEEE CRC32 of bytes `0..28` (`28..32`).
+1. **Header (`32 B`, little-endian)**: `magic` (`b"KGBD1Z32"`, `0..8`), `flags: u16 = 0` (`8..10`), `entry_size: u16 = 20` (`10..12`), `entry_count: u32` (`12..16`, `<= 65536`), `block_count: u32` (`16..20`, `<= 4096`), `block_table_off: u32 = 32 + entry_count * 20` (`20..24`), `data_off: u32 = block_table_off + block_count * 16` (`24..28`), `header_crc32: u32` IEEE CRC32 of bytes `0..28` (`28..32`).
 2. **Sorted Key Index (`entry_count * 20 B`, little-endian)** sorted strictly ascending by `(key_hash, key_crc32)`: `key_hash: u64` (`0..8`, big-endian `u64` of `SHA-256(uppercase_key)[0..8]` stored LE), `block_idx: u16` (`8..10`, `0xFFFF` if shots-only without a record), `block_off: u16` (`10..12`, byte offset inside inflated `<= 32 KiB` block), `rec_len: u16` (`12..14`, `<= 4112`, `0` if `block_idx == 0xFFFF`), `shot_folder: u8` (`14..15`, `0`=none, `1..=7` matching `ShotFolder as u8 + 1`: `1=base`, `2=digital-demos`, `3=dsiware`, `4=kiosk-demos`, `5=region-free`, `6=unknown-other`, `7=virtual-console`), `shot_count: u8` (`15..16`, `0..=7`), `key_crc32: u32` (`16..20`, IEEE CRC32 of `uppercase_key`).
-3. **Block Directory (`block_count * 16 B`, little-endian)**: `file_off: u32` (absolute byte offset `>= data_off`), `z_len: u32`, `raw_len: u32` (`1..=32768`), `raw_crc32: u32` (IEEE CRC32 of inflated block).
-4. **Compressed Blocks**: contiguous RFC 1950 zlib level-9 blocks (`<= 32768 B` inflated) starting at `data_off` and ending at EOF with zero trailing bytes. Each record slice at `[block_off..block_off + rec_len]` begins with `source: u8` (`0=other`, `1=3dsdb`, `2=gametdb`, `3=wikipedia`), `lang: [u8; 2]` (lowercase ISO-639-1 ASCII or `\0\0`), `rec_flags: u8` (bit `0` = followed by 8-byte LE `shot_title_id: u64`), optional 8-byte LE `shot_title_id`, and plain UTF-8 LF-paragraph text (`<= 4096 B`).
+3. **Block Directory (`block_count * 16 B`, little-endian)**: `file_off: u32` (absolute byte offset `>= data_off`), `z_len: u32` (`6..=32768`), `raw_len: u32` (`1..=32768`), `raw_crc32: u32` (IEEE CRC32 of inflated block).
+4. **Compressed Blocks**: contiguous RFC 1950 zlib level-9 blocks (`<= 32768 B` compressed and `<= 32768 B` inflated) starting at `data_off` and ending at EOF with zero trailing bytes. Each record slice at `[block_off..block_off + rec_len]` begins with `source: u8` (`0=other`, `1=3dsdb`, `2=gametdb`, `3=wikipedia`), `lang: [u8; 2]` (lowercase ISO-639-1 ASCII or `\0\0`), `rec_flags: u8` (bit `0` = followed by 8-byte LE `shot_title_id: u64`), optional 8-byte LE `shot_title_id`, and plain UTF-8 LF-paragraph text (`<= 4096 B`).
 
 ## 7. Multi-signal ranks v2 (`ranks/v2/<sys>.ranks.tsv.gz`)
 
@@ -138,12 +138,12 @@ Column semantics:
 
 ## 8. Discovery Hub manifest (`discovery.hub.tsv.gz`, `kgb-hub\t1`)
 
-Deterministic gzip (`mtime=0`, level 9, `<= 96 KiB` packed, `<= 512 KiB` inflated) providing preloaded cross-platform shelves and notable title cards across all 26 Store platforms with hard parser bounds (`MAX_HUB_SHELVES=32`, `MAX_HUB_GAMES=1500`, `MAX_HUB_ROWS=4096`, `MAX_BLURB_BYTES=64`):
+Deterministic gzip (`mtime=0`, level 9, `<= 96 KiB` packed, `<= 384 KiB` / `393216 B` inflated) providing preloaded cross-platform shelves and notable title cards across all 26 Store platforms with hard parser bounds (`MAX_HUB_SHELVES=32`, `MAX_HUB_SHELF_ITEMS=500`, `MAX_HUB_GAMES=1500`, `MAX_HUB_ROWS=4096`, `MAX_BLURB_BYTES=64`):
 
 1. Header line (line 1): `kgb-hub\t1`
-2. Shelf rows (`S`, 8 columns, `<= 32` rows): `S\t<shelf_id>\t<kind>\t<title>\t<subtitle>\t<platform_filter>\t<mood_mask>\t<item_count>` where `kind` is one of `spotlight`, `bestsellers`, `top_ra`, `mood`, `era`, `collection`, or `hidden_gems`, `platform_filter` is empty or a platform slug, `mood_mask` is a canonical decimal `u32`, and `item_count` is a canonical `u16` matching the exact `R` count for `shelf_id`.
-3. Game rows (`G`, 14 columns, `<= 1500` rows, dense `idx` `0..M-1`): `G\t<idx>\t<platform>\t<key>\t<name>\t<year>\t<publisher>\t<genres>\t<sales_k>\t<ra_players>\t<ra_ach>\t<badges_mask>\t<mood_mask>\t<icon_hash_hex>` where `icon_hash_hex` is empty or 16 lowercase hex chars of `SHA-256(key.trim().upper())[0..8]`.
-4. Ranked membership rows (`R`, 5 columns, `<= 4096` rows): `R\t<shelf_id>\t<slot_rank>\t<game_idx>\t<blurb>` with contiguous `slot_rank` `1..=item_count`, zero duplicate `game_idx` per shelf, and concise factual `blurb` (`<= 64` UTF-8 bytes).
+2. Shelf rows (`S`, 8 columns, `<= 32` rows): `S\t<shelf_id>\t<kind>\t<title>\t<subtitle>\t<platform_filter>\t<mood_mask>\t<item_count>` where `kind` is one of `spotlight`, `bestsellers`, `top_ra`, `mood`, `era`, `collection`, or `hidden_gems`, `platform_filter` is empty or a platform slug matched by every member `G` row, `mood_mask` is a canonical decimal `u32`, and `item_count` is a canonical `u16` (`1..=500`) matching the exact `R` count for `shelf_id`.
+3. Game rows (`G`, 14 columns, `<= 1500` rows, dense `idx` `0..M-1`): `G\t<idx>\t<platform>\t<key>\t<name>\t<year>\t<publisher>\t<genres>\t<sales_k>\t<ra_players>\t<ra_ach>\t<badges_mask>\t<mood_mask>\t<icon_hash_hex>` where `genres` is pipe-delimited canonical slugs strictly drawn from the 21 supported genres (`action`, `adventure`, `arcade`, `board`, `communication`, `education`, `fighting`, `lifestyle`, `multiplayer`, `music`, `party`, `platformer`, `puzzle`, `racing`, `rpg`, `shooter`, `simulation`, `sports`, `strategy`, `training`, `utility`) and `icon_hash_hex` is empty or 16 lowercase hex chars of `SHA-256(key.trim().upper())[0..8]`.
+4. Ranked membership rows (`R`, 5 columns, `<= 4096` rows): `R\t<shelf_id>\t<slot_rank>\t<game_idx>\t<blurb>` with contiguous `slot_rank` `1..=item_count` (`<= 500`), zero duplicate `game_idx` per shelf, and concise factual `blurb` (`<= 64` UTF-8 bytes).
 
 Mood bitmask (`mood_mask`) definitions: bit `0`=`cozy`, `1`=`epic_story`, `2`=`quick_burst`, `3`=`high_skill`, `4`=`co_op_party`, `5`=`explore`, `6`=`tactics`, `7`=`speed`, `8`=`spooky`, `9`=`retro_icon`, `10`=`portable_gem`, `11`=`creative`.
 
@@ -153,7 +153,7 @@ An additive 7-column UTF-8 TSV document (`schema_version=2`, signed as `store.in
 
 1. `meta` rows in fixed key order: `schema_version` (`2`), `signed_at`, `3dsdb_commit`.
 2. `desc` rows sorted by platform key (identical to v1 `desc/<sys>/manifest.tsv`).
-3. `desc_pack` rows sorted by platform key: `sha256` is the SHA-256 of `desc/<sys>.kgbd`, `raw_bytes` is total inflated block bytes, `packed_bytes` is `.kgbd` file size, `count` is `entry_count`, and `extra` records `format=kgbd1z32;blocks=<n>;max_raw=<n>;with_desc=<n>;with_shots=<n>;path=desc/<sys>.kgbd`.
+3. `desc_pack` rows sorted by platform key: `sha256` is the SHA-256 of `desc/<sys>.kgbd`, `raw_bytes` is total inflated block bytes, `packed_bytes` is `.kgbd` file size (`<= 8 MiB`), `count` is `entry_count` (`<= 65536`), and `extra` records `format=kgbd1z32;blocks=<n>;max_block_z=<n>;with_desc=<n>;with_shots=<n>;path=desc/<sys>.kgbd` (`blocks <= 4096`, `max_block_z <= 32768`).
 4. `shots` rows sorted by platform key (identical to v1).
 5. `collections` row (`key=all`, identical to v1).
 6. `hub` row (`key=all`) when `discovery.hub.tsv.gz` exists: `sha256` is the SHA-256 of unpacked `discovery.hub.tsv`, `count` is the `G` game count, and `extra` records `shelves=<n>;rows=<n>;packed_sha256=<hex>;path=discovery.hub.tsv.gz`.
