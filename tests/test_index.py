@@ -383,6 +383,108 @@ class TestBuildIndex(unittest.TestCase):
             res_gz_dos = self._run_index(data_dir, Path(tmp) / "gz_members.index.tsv")
             self.assertNotEqual(res_gz_dos.returncode, 0, msg="accepted 17-member gzip ranks archive")
 
+    def test_dual_v1_frozen_and_v2_manifest_generation_and_validation(self):
+        idx_mod = load_module("scripts.build_index", BUILD_INDEX)
+        v2_mod = load_module("scripts.v2_common", ROOT / "scripts" / "v2_common.py")
+        pack_mod = load_module("scripts.build_desc_pack", ROOT / "scripts" / "build_desc_pack.py")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            data_dir = base / "data"
+            self._build_fixture_data_dir(data_dir)
+            # Remove legacy v1 ranks file so we can prove v1 ignores ranks/v2 completely.
+            (data_dir / "ranks" / "3ds.ranks.tsv.gz").unlink()
+
+            # Build KGBD1-Z32 packs for all 3 fixture platforms.
+            for plat in ("3ds", "dsi", "nds"):
+                pack_mod.build_platform_pack(data_dir / "desc" / plat, data_dir / "desc" / f"{plat}.kgbd")
+
+            # Add valid v2 ranks table under ranks/v2/.
+            ranks_v2_raw = (
+                v2_mod.RANKS_V2_HEADER
+                + "\n00040000FFF00100\t1\t5600\t10000\t\t\t\t\t\t1\t7\n"
+            ).encode("utf-8")
+            ranks_v2_path = data_dir / "ranks" / "v2" / "3ds.ranks.tsv.gz"
+            ranks_v2_path.parent.mkdir(parents=True, exist_ok=True)
+            ranks_v2_path.write_bytes(gzip.compress(ranks_v2_raw, compresslevel=9, mtime=0))
+
+            # Add valid discovery.hub.tsv.gz.
+            ihash = v2_mod.icon_hash_hex("00040000FFF00100")
+            hub_raw = (
+                "kgb-hub\t1\n"
+                "S\ttop\tspotlight\tTop Picks\tNotable games\t\t0\t1\n"
+                f"G\t0\t3ds\t00040000FFF00100\tHarbor Quest\t2012\tHarbor Labs\taction\t10000\t\t\t7\t4\t{ihash}\n"
+                "R\ttop\t1\t0\tClassic handheld action adventure.\n"
+            ).encode()
+            (data_dir / "discovery.hub.tsv.gz").write_bytes(gzip.compress(hub_raw, compresslevel=9, mtime=0))
+
+            out_v1 = base / "store.index.tsv"
+            out_v2 = base / "store.index.v2.tsv"
+            env = {**os.environ, "SOURCE_DATE_EPOCH": "1700000000"}
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(BUILD_INDEX),
+                    "--data-dir",
+                    str(data_dir),
+                    "--3dsdb-commit",
+                    SAMPLE_COMMIT,
+                    "--out",
+                    str(out_v1),
+                    "--out-v2",
+                    str(out_v2),
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+            # v1 MUST have schema_version=1 and ZERO desc_pack, hub, or ranks/v2 rows!
+            v1_text = out_v1.read_text(encoding="utf-8")
+            idx_mod.validate_store_index_text(v1_text)
+            v1_rows = [ln.split("\t") for ln in v1_text.splitlines()[1:]]
+            v1_kinds = {r[0] for r in v1_rows}
+            self.assertEqual(v1_kinds, {"meta", "desc", "shots", "collections"})
+            self.assertNotIn("desc_pack", v1_kinds)
+            self.assertNotIn("hub", v1_kinds)
+            self.assertNotIn("ranks/v2/", v1_text)
+
+            # v2 MUST have schema_version=2 and pin desc, desc_pack, shots, collections, hub, ranks/v2!
+            v2_text = out_v2.read_text(encoding="utf-8")
+            idx_mod.validate_store_index_v2_text(v2_text)
+            v2_rows = [ln.split("\t") for ln in v2_text.splitlines()[1:]]
+            v2_by_pair = {(r[0], r[1]): r for r in v2_rows}
+            self.assertEqual(v2_by_pair[("meta", "schema_version")][2], "2")
+            self.assertEqual([r[1] for r in v2_rows if r[0] == "desc_pack"], ["3ds", "dsi", "nds"])
+            self.assertIn("format=kgbd1z32;", v2_by_pair[("desc_pack", "3ds")][6])
+            self.assertIn("path=desc/3ds.kgbd", v2_by_pair[("desc_pack", "3ds")][6])
+            self.assertIn("path=discovery.hub.tsv.gz", v2_by_pair[("hub", "all")][6])
+            self.assertIn("schema=2;", v2_by_pair[("ranks", "3ds")][6])
+            self.assertIn("path=ranks/v2/3ds.ranks.tsv.gz", v2_by_pair[("ranks", "3ds")][6])
+
+            # Cross-version validators must reject mismatched manifests!
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_text(v2_text)
+            with self.assertRaises(ValueError):
+                idx_mod.validate_store_index_v2_text(v1_text)
+
+    def test_committed_v1_and_v2_indexes_reproduce_identically(self):
+        idx_mod = load_module("scripts.build_index", BUILD_INDEX)
+        v1_text = (ROOT / "store.index.tsv").read_text(encoding="utf-8")
+        v2_text = (ROOT / "store.index.v2.tsv").read_text(encoding="utf-8")
+        idx_mod.validate_store_index_text(v1_text)
+        idx_mod.validate_store_index_v2_text(v2_text)
+
+        meta = {ln.split("\t")[1]: ln.split("\t")[2] for ln in v1_text.splitlines()[1:] if ln.startswith("meta\t")}
+        rebuilt_v1 = idx_mod.build_index_text(ROOT, meta["3dsdb_commit"], int(meta["signed_at"]))
+        rebuilt_v2 = idx_mod.build_index_v2_text(ROOT, meta["3dsdb_commit"], int(meta["signed_at"]))
+        self.assertEqual(rebuilt_v1, v1_text)
+        self.assertEqual(rebuilt_v2, v2_text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

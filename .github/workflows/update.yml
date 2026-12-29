@@ -78,12 +78,13 @@ jobs:
           actual_3ds_sha=$(openssl dgst -sha256 -r "$work/3ds-games-info/games.tsv" | awk '{ print $1 }')
           test "$actual_3ds_sha" = "$expected_3ds_sha"
 
-          # 2. haritos90/retro-games-info (pinned table.pub fingerprint + verify every table in tables/).
+          # 2. haritos90/retro-games-info (pinned table.pub fingerprint + verify every table and ranks archive).
           expected_retro_pub_sha="927747891373c22b4ab3ba764554bd97dc6270d03c35a121858248b64769bf55"
           GIT_TERMINAL_PROMPT=0 git "${git_safe_opts[@]}" clone --quiet --depth 1 --filter=blob:none --no-checkout --single-branch \
             https://github.com/haritos90/retro-games-info.git "$work/retro-games-info"
           git -C "$work/retro-games-info" sparse-checkout set --no-cone \
-            '/table.pub' '/tables/index.tsv' '/tables/index.tsv.sig' '/tables/*.tsv'
+            '/table.pub' '/tables/index.tsv' '/tables/index.tsv.sig' '/tables/*.tsv' \
+            '/tables/ranks.index.tsv' '/tables/ranks.index.tsv.sig' '/tables/*.ranks.tsv.gz'
           GIT_TERMINAL_PROMPT=0 git -C "$work/retro-games-info" "${git_safe_opts[@]}" checkout --quiet HEAD
           test ! -L "$work/retro-games-info/table.pub" && test -f "$work/retro-games-info/table.pub"
           test ! -L "$work/retro-games-info/tables/index.tsv" && test -s "$work/retro-games-info/tables/index.tsv"
@@ -92,57 +93,103 @@ jobs:
           test "$actual_retro_pub_sha" = "$expected_retro_pub_sha"
           openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
             -in "$work/retro-games-info/tables/index.tsv" -sigfile "$work/retro-games-info/tables/index.tsv.sig"
+          if [ -f "$work/retro-games-info/tables/ranks.index.tsv" ]; then
+            test ! -L "$work/retro-games-info/tables/ranks.index.tsv"
+            test ! -L "$work/retro-games-info/tables/ranks.index.tsv.sig" && test -s "$work/retro-games-info/tables/ranks.index.tsv.sig"
+            openssl pkeyutl -verify -pubin -inkey "$work/retro-games-info/table.pub" -rawin \
+              -in "$work/retro-games-info/tables/ranks.index.tsv" -sigfile "$work/retro-games-info/tables/ranks.index.tsv.sig"
+          fi
           python3 -I -B - "$work/retro-games-info/tables" <<'PY_RETRO'
+          import gzip
           import hashlib
+          import io
           import re
           import stat
           import sys
           from pathlib import Path
 
           tables_dir = Path(sys.argv[1])
-          index_path = tables_dir / "index.tsv"
-          lines = index_path.read_text(encoding="utf-8").splitlines()
-          if not lines or lines[0] != "table\trows\tsha256\tbytes\tpacked":
-              raise SystemExit(f"unexpected retro tables/index.tsv header: {lines[:1]!r}")
-          expected: dict[str, tuple[str, int]] = {}
           hex64 = re.compile(r"^[0-9a-f]{64}$")
           name_re = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-          for lineno, line in enumerate(lines[1:], start=2):
-              cols = line.split("\t")
-              if len(cols) != 5:
-                  raise SystemExit(f"tables/index.tsv:{lineno}: expected 5 columns")
-              tbl, _rows, sha, raw_bytes_s, _packed = cols
-              if not name_re.match(tbl) or not hex64.match(sha) or not raw_bytes_s.isdigit():
-                  raise SystemExit(f"tables/index.tsv:{lineno}: invalid row {line!r}")
-              if tbl in expected:
-                  raise SystemExit(f"tables/index.tsv:{lineno}: duplicate table {tbl!r}")
-              expected[tbl] = (sha, int(raw_bytes_s))
+          ranks_name_re = re.compile(r"^[a-z0-9][a-z0-9_-]*\.ranks$")
+
+          def parse_manifest(path: Path, pat: re.Pattern[str]) -> dict[str, tuple[str, int, int]]:
+              lines = path.read_text(encoding="utf-8").splitlines()
+              if not lines or lines[0] != "table\trows\tsha256\tbytes\tpacked":
+                  raise SystemExit(f"unexpected {path.name} header: {lines[:1]!r}")
+              out: dict[str, tuple[str, int, int]] = {}
+              for lineno, line in enumerate(lines[1:], start=2):
+                  cols = line.split("\t")
+                  if len(cols) != 5:
+                      raise SystemExit(f"{path.name}:{lineno}: expected 5 columns")
+                  tbl, _rows, sha, raw_bytes_s, packed_s = cols
+                  if not pat.match(tbl) or not hex64.match(sha) or not raw_bytes_s.isdigit() or not packed_s.isdigit():
+                      raise SystemExit(f"{path.name}:{lineno}: invalid row {line!r}")
+                  if tbl in out:
+                      raise SystemExit(f"{path.name}:{lineno}: duplicate table {tbl!r}")
+                  out[tbl] = (sha, int(raw_bytes_s), int(packed_s))
+              return out
+
+          expected = parse_manifest(tables_dir / "index.tsv", name_re)
           for req in ("nds", "dsi"):
               if req not in expected:
                   raise SystemExit(f"tables/index.tsv missing required table {req!r}")
-          checked = 0
+
+          ranks_idx = tables_dir / "ranks.index.tsv"
+          expected_ranks: dict[str, tuple[str, int, int]] = {}
+          if ranks_idx.is_file():
+              expected_ranks = parse_manifest(ranks_idx, ranks_name_re)
+
+          checked_tables = 0
+          checked_ranks_tsv: set[str] = set()
+          checked_ranks_gz: set[str] = set()
           for entry in sorted(tables_dir.iterdir(), key=lambda p: p.name):
-              if entry.name in ("index.tsv", "index.tsv.sig"):
+              if entry.name in ("index.tsv", "index.tsv.sig", "ranks.index.tsv", "ranks.index.tsv.sig"):
                   continue
               st = entry.lstat()
               if not stat.S_ISREG(st.st_mode):
                   raise SystemExit(f"non-regular entry under retro tables/: {entry.name!r}")
-              if not entry.name.endswith(".tsv"):
-                  raise SystemExit(f"unexpected non-.tsv file under retro tables/: {entry.name!r}")
-              tbl = entry.name[:-4]
-              if tbl not in expected:
-                  raise SystemExit(f"unlisted table file under retro tables/: {entry.name!r}")
-              want_sha, want_bytes = expected[tbl]
-              data = entry.read_bytes()
-              if len(data) != want_bytes:
-                  raise SystemExit(f"{entry.name}: size {len(data)} != {want_bytes}")
-              got_sha = hashlib.sha256(data).hexdigest()
-              if got_sha != want_sha:
-                  raise SystemExit(f"{entry.name}: sha256 {got_sha} != {want_sha}")
-              checked += 1
-          if checked != len(expected):
-              raise SystemExit(f"verified {checked} retro tables != {len(expected)} listed in index.tsv")
-          print(f"Verified all {checked} retro-games-info tables against signed index.tsv")
+              if entry.name.endswith(".ranks.tsv.gz"):
+                  tbl = entry.name[:-len(".tsv.gz")]
+                  if tbl not in expected_ranks:
+                      raise SystemExit(f"unlisted ranks archive under retro tables/: {entry.name!r}")
+                  want_sha, want_bytes, want_packed = expected_ranks[tbl]
+                  packed = entry.read_bytes()
+                  if len(packed) != want_packed or want_bytes > 1_048_576:
+                      raise SystemExit(f"{entry.name}: packed size {len(packed)} != {want_packed}")
+                  with gzip.GzipFile(fileobj=io.BytesIO(packed), mode="rb") as gz:
+                      raw = gz.read(want_bytes + 1)
+                  if len(raw) != want_bytes or hashlib.sha256(raw).hexdigest() != want_sha:
+                      raise SystemExit(f"{entry.name}: inflated size or sha256 mismatch")
+                  checked_ranks_gz.add(tbl)
+              elif entry.name.endswith(".ranks.tsv"):
+                  tbl = entry.name[:-4]
+                  if tbl not in expected_ranks:
+                      raise SystemExit(f"unlisted ranks table under retro tables/: {entry.name!r}")
+                  want_sha, want_bytes, _ = expected_ranks[tbl]
+                  data = entry.read_bytes()
+                  if len(data) != want_bytes or hashlib.sha256(data).hexdigest() != want_sha:
+                      raise SystemExit(f"{entry.name}: size or sha256 mismatch")
+                  checked_ranks_tsv.add(tbl)
+              elif entry.name.endswith(".tsv"):
+                  tbl = entry.name[:-4]
+                  if tbl not in expected:
+                      raise SystemExit(f"unlisted table file under retro tables/: {entry.name!r}")
+                  want_sha, want_bytes, _ = expected[tbl]
+                  data = entry.read_bytes()
+                  if len(data) != want_bytes:
+                      raise SystemExit(f"{entry.name}: size {len(data)} != {want_bytes}")
+                  got_sha = hashlib.sha256(data).hexdigest()
+                  if got_sha != want_sha:
+                      raise SystemExit(f"{entry.name}: sha256 {got_sha} != {want_sha}")
+                  checked_tables += 1
+              else:
+                  raise SystemExit(f"unexpected file under retro tables/: {entry.name!r}")
+          if checked_tables != len(expected):
+              raise SystemExit(f"verified {checked_tables} retro tables != {len(expected)} listed in index.tsv")
+          if expected_ranks and (checked_ranks_gz != set(expected_ranks) and checked_ranks_tsv != set(expected_ranks)):
+              raise SystemExit(f"verified ranks mismatch against ranks.index.tsv ({len(checked_ranks_gz)} gz, {len(checked_ranks_tsv)} tsv)")
+          print(f"Verified all {checked_tables} retro tables and {len(checked_ranks_gz) or len(checked_ranks_tsv)} ranks tables")
           PY_RETRO
 
           # 3. ghost-land/3dsdb (blobless sparse meta.json checkout + NUL tree scan, zero image downloads).
@@ -245,6 +292,10 @@ jobs:
             --dsi-tsv "$work/retro-games-info/tables/dsi.tsv" \
             --report-json "$work/shards-report.json"
 
+          python3 -I -B scripts/build_desc_pack.py \
+            --desc-dir out/desc \
+            --report-json "$work/desc-pack-report.json"
+
           python3 -I -B scripts/build_collections.py \
             --collections-dir collections \
             --audit-dir audit \
@@ -252,64 +303,96 @@ jobs:
             --retro-dir "$work/retro-games-info/tables" \
             --out out/collections.tsv.gz
 
-          if [ -d ranks ]; then
-            cp -R ranks out/ranks
-          fi
+          python3 -I -B scripts/build_ranks_v2.py \
+            --games-tsv "$work/3ds-games-info/games.tsv" \
+            --retro-dir "$work/retro-games-info/tables" \
+            --sales-ir data/sales_ir.tsv \
+            --mood-tags data/mood_tags.tsv \
+            --collections-dir collections \
+            --out-dir out/ranks/v2 \
+            --report-json "$work/ranks-v2-report.json"
+
+          python3 -I -B scripts/build_hub.py \
+            --games-tsv "$work/3ds-games-info/games.tsv" \
+            --retro-dir "$work/retro-games-info/tables" \
+            --ranks-v2-dir out/ranks/v2 \
+            --mood-tags data/mood_tags.tsv \
+            --out out/discovery.hub.tsv.gz \
+            --report-json "$work/hub-report.json"
 
           signed_at=$(date -u +%s)
           prev_signed_at=""
-          if [ ! -L store.index.tsv ] && [ -f store.index.tsv ]; then
-            prev_signed_at=$(awk -F '\t' '$1 == "meta" && $2 == "signed_at" { print $3; exit }' store.index.tsv)
-            if printf '%s\n' "$prev_signed_at" | grep -Eq '^[1-9][0-9]*$'; then
-              if [ "$signed_at" -le "$prev_signed_at" ]; then
-                signed_at=$((prev_signed_at + 1))
+          for idx_file in store.index.tsv store.index.v2.tsv; do
+            if [ ! -L "$idx_file" ] && [ -f "$idx_file" ]; then
+              ts=$(awk -F '\t' '$1 == "meta" && $2 == "signed_at" { print $3; exit }' "$idx_file")
+              if printf '%s\n' "$ts" | grep -Eq '^[1-9][0-9]*$'; then
+                if [ "$signed_at" -le "$ts" ]; then
+                  signed_at=$((ts + 1))
+                fi
+                if [ "$idx_file" = "store.index.tsv" ]; then
+                  prev_signed_at="$ts"
+                fi
               fi
-            else
-              prev_signed_at=""
             fi
-          fi
+          done
 
           SOURCE_DATE_EPOCH="$signed_at" python3 -I -B scripts/build_index.py \
             --data-dir out \
             --3dsdb-commit "$dsdb_commit" \
-            --out out/store.index.tsv
+            --out out/store.index.tsv \
+            --out-v2 out/store.index.v2.tsv
 
-          # Reuse previous signed_at and skip sign/publish when artifacts, commit, and signature are unchanged.
+          # Reuse previous signed_at and skip sign/publish when both v1 and v2 indexes and signatures are unchanged.
           changed=true
-          if [ ! -L store.index.tsv ] && [ -f store.index.tsv ] && [ ! -L store.index.tsv.sig ] && [ -f store.index.tsv.sig ] && [ -n "$prev_signed_at" ]; then
-            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' store.index.tsv > "$work/prev.index.nostamp"
-            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' out/store.index.tsv > "$work/new.index.nostamp"
-            if cmp -s "$work/prev.index.nostamp" "$work/new.index.nostamp"; then
+          if [ ! -L store.index.tsv ] && [ -f store.index.tsv ] && [ ! -L store.index.tsv.sig ] && [ -f store.index.tsv.sig ] \
+            && [ ! -L store.index.v2.tsv ] && [ -f store.index.v2.tsv ] && [ ! -L store.index.v2.tsv.sig ] && [ -f store.index.v2.tsv.sig ] \
+            && [ -n "$prev_signed_at" ]; then
+            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' store.index.tsv > "$work/prev.v1.nostamp"
+            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' out/store.index.tsv > "$work/new.v1.nostamp"
+            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' store.index.v2.tsv > "$work/prev.v2.nostamp"
+            awk -F '\t' '!($1 == "meta" && $2 == "signed_at")' out/store.index.v2.tsv > "$work/new.v2.nostamp"
+            if cmp -s "$work/prev.v1.nostamp" "$work/new.v1.nostamp" && cmp -s "$work/prev.v2.nostamp" "$work/new.v2.nostamp"; then
               SOURCE_DATE_EPOCH="$prev_signed_at" python3 -I -B scripts/build_index.py \
                 --data-dir out \
                 --3dsdb-commit "$dsdb_commit" \
-                --out out/store.index.tsv
-              if cmp -s store.index.tsv out/store.index.tsv && [ ! -L store.pub ] && [ -f store.pub ] && \
-                openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig >/dev/null 2>&1; then
+                --out out/store.index.tsv \
+                --out-v2 out/store.index.v2.tsv
+              if cmp -s store.index.tsv out/store.index.tsv && cmp -s store.index.v2.tsv out/store.index.v2.tsv \
+                && [ ! -L store.pub ] && [ -f store.pub ] \
+                && openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig >/dev/null 2>&1 \
+                && openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.v2.tsv -sigfile store.index.v2.tsv.sig >/dev/null 2>&1; then
                 changed=false
               fi
             fi
           fi
           printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
-          echo "store.index.tsv changed=$changed"
+          echo "store indexes changed=$changed"
       - name: Verify built outputs
         run: |
           set -euo pipefail
           for sys in 3ds nds dsi; do
             test -s "out/desc/$sys/manifest.tsv"
+            test -s "out/desc/$sys.kgbd"
             shard_count=$(find "out/desc/$sys" -maxdepth 1 -name '*.z' | wc -l | tr -d ' ')
             test "$shard_count" -eq 256
             desc_count=$(awk -F '\t' -v p="$sys" '$1 == "desc" && $2 == p { print $6; exit }' out/store.index.tsv)
             test -n "$desc_count"
             test "$desc_count" -gt 0
+            pack_count=$(awk -F '\t' -v p="$sys" '$1 == "desc_pack" && $2 == p { print $6; exit }' out/store.index.v2.tsv)
+            test "$pack_count" -eq "$desc_count"
           done
           test -s out/shots/3ds.shots.tsv.gz
           shots_3ds=$(awk -F '\t' '$1 == "shots" && $2 == "3ds" { print $6; exit }' out/store.index.tsv)
           test -n "$shots_3ds"
           test "$shots_3ds" -gt 0
           test -s out/collections.tsv.gz
+          test -s out/discovery.hub.tsv.gz
+          test "$(wc -c < out/discovery.hub.tsv.gz)" -le 98304
           test -s out/store.index.tsv
+          test -s out/store.index.v2.tsv
           cat out/store.index.tsv
+          echo "--- v2 ---"
+          cat out/store.index.v2.tsv
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: store-extras-bundle
@@ -318,14 +401,19 @@ jobs:
           path: |
             out/desc
             out/shots
+            out/ranks/v2
             out/collections.tsv.gz
+            out/discovery.hub.tsv.gz
             out/store.index.tsv
+            out/store.index.v2.tsv
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: store-extras-index
           if-no-files-found: error
           retention-days: 7
-          path: out/store.index.tsv
+          path: |
+            out/store.index.tsv
+            out/store.index.v2.tsv
 
   sign:
     needs: build
@@ -346,7 +434,7 @@ jobs:
         with:
           name: store-extras-index
           path: out
-      - name: Validate, sign, and verify store.index.tsv
+      - name: Validate, sign, and verify store.index.tsv and store.index.v2.tsv
         env:
           SIGNING_KEY: ${{ secrets.STORE_SIGNING_KEY }}
         run: |
@@ -360,8 +448,8 @@ jobs:
             echo "::error::The STORE_SIGNING_KEY secret is missing, and store artifacts are published only with their signature."
             exit 1
           fi
-          if [ -L out/store.index.tsv ] || [ ! -f out/store.index.tsv ]; then
-            echo "::error::out/store.index.tsv is missing or not a regular file."
+          if [ -L out/store.index.tsv ] || [ ! -f out/store.index.tsv ] || [ -L out/store.index.v2.tsv ] || [ ! -f out/store.index.v2.tsv ]; then
+            echo "::error::out/store.index.tsv or out/store.index.v2.tsv is missing or not a regular file."
             exit 1
           fi
           python3 -I -B - <<'PY_SIGN_VALIDATE'
@@ -373,31 +461,10 @@ jobs:
           if not stat.S_ISDIR(out_dir.lstat().st_mode):
               raise SystemExit("out is not a regular directory")
           entries = sorted(out_dir.iterdir(), key=lambda p: p.name)
-          if [p.name for p in entries] != ["store.index.tsv"]:
+          if [p.name for p in entries] != ["store.index.tsv", "store.index.v2.tsv"]:
               raise SystemExit(f"unexpected files under out/: {[p.name for p in entries]!r}")
 
-          idx = out_dir / "store.index.tsv"
-          st = idx.lstat()
-          if not stat.S_ISREG(st.st_mode):
-              raise SystemExit("out/store.index.tsv is not a regular file")
-          if st.st_size < 1 or st.st_size > 65_536:
-              raise SystemExit(f"out/store.index.tsv size {st.st_size} out of bounds 1..=65536")
-          raw = idx.read_bytes()
-          if len(raw) < 1 or len(raw) > 65_536:
-              raise SystemExit(f"out/store.index.tsv read length {len(raw)} out of bounds")
-          try:
-              text = raw.decode("utf-8")
-          except UnicodeDecodeError as err:
-              raise SystemExit(f"out/store.index.tsv invalid UTF-8: {err}") from None
-          if "\r" in text or "\x00" in text or not text.endswith("\n"):
-              raise SystemExit("out/store.index.tsv must be LF-only without NUL bytes")
-
-          lines = text.split("\n")[:-1]
           header = "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra"
-          if not lines or lines[0] != header:
-              raise SystemExit(f"out/store.index.tsv header mismatch: {lines[:1]!r}")
-
-          sec_order = {"meta": 0, "desc": 1, "shots": 2, "collections": 3, "ranks": 4}
           uint_re = re.compile(r"^(?:0|[1-9][0-9]*)$")
           pos_re = re.compile(r"^[1-9][0-9]*$")
           hex64_re = re.compile(r"^[0-9a-f]{64}$")
@@ -418,127 +485,195 @@ jobs:
                   raise SystemExit(f"{label}: integer {n} out of bounds {min_v}..={max_v}")
               return n
 
-          def parse_extra(extra: str, allowed_keys: set[str], lineno: int) -> dict[str, str]:
+          def parse_extra(extra: str, allowed_keys: set[str], label: str) -> dict[str, str]:
               if not extra:
-                  raise SystemExit(f"store.index.tsv:{lineno}: empty extra column")
+                  raise SystemExit(f"{label}: empty extra column")
               pairs: dict[str, str] = {}
               for item in extra.split(";"):
                   if "=" not in item:
-                      raise SystemExit(f"store.index.tsv:{lineno}: malformed extra {item!r}")
+                      raise SystemExit(f"{label}: malformed extra {item!r}")
                   k, v = item.split("=", 1)
                   if not k or not v or k in pairs or k not in allowed_keys:
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid or duplicate extra key {k!r}")
+                      raise SystemExit(f"{label}: invalid or duplicate extra key {k!r}")
                   pairs[k] = v
               return pairs
 
-          seen_meta: set[str] = set()
-          prev_sec = -1
-          prev_plat: dict[str, str] = {}
-          seen_collections = False
-          artifact_rows = 0
+          def validate_index_file(idx: Path, expected_ver: str) -> None:
+              st = idx.lstat()
+              if not stat.S_ISREG(st.st_mode):
+                  raise SystemExit(f"{idx} is not a regular file")
+              if st.st_size < 1 or st.st_size > 65_536:
+                  raise SystemExit(f"{idx} size {st.st_size} out of bounds 1..=65536")
+              raw = idx.read_bytes()
+              if len(raw) < 1 or len(raw) > 65_536:
+                  raise SystemExit(f"{idx} read length {len(raw)} out of bounds")
+              try:
+                  text = raw.decode("utf-8")
+              except UnicodeDecodeError as err:
+                  raise SystemExit(f"{idx} invalid UTF-8: {err}") from None
+              if "\r" in text or "\x00" in text or not text.endswith("\n"):
+                  raise SystemExit(f"{idx} must be LF-only without NUL bytes")
 
-          for lineno, line in enumerate(lines[1:], start=2):
-              cols = line.split("\t")
-              if len(cols) != 7:
-                  raise SystemExit(f"store.index.tsv:{lineno}: expected 7 columns, got {len(cols)}")
-              kind, key, sha_or_val, raw_s, packed_s, count_s, extra = cols
-              if kind not in sec_order:
-                  raise SystemExit(f"store.index.tsv:{lineno}: unknown kind {kind!r}")
-              sec = sec_order[kind]
-              if sec < prev_sec:
-                  raise SystemExit(f"store.index.tsv:{lineno}: section {kind!r} out of order")
-              prev_sec = sec
-              parse_uint(raw_s, u64_max, f"line {lineno} raw_bytes")
-              parse_uint(packed_s, u64_max, f"line {lineno} packed_bytes")
-              parse_uint(count_s, u32_max, f"line {lineno} count")
+              lines = text.split("\n")[:-1]
+              if not lines or lines[0] != header:
+                  raise SystemExit(f"{idx} header mismatch: {lines[:1]!r}")
 
-              if kind == "meta":
-                  if (raw_s, packed_s, count_s) != ("0", "0", "0"):
-                      raise SystemExit(f"store.index.tsv:{lineno}: meta numeric columns must be 0")
-                  if key in seen_meta:
-                      raise SystemExit(f"store.index.tsv:{lineno}: duplicate meta key {key!r}")
-                  seen_meta.add(key)
-                  if key == "schema_version":
-                      if sha_or_val != "1" or extra != "":
-                          raise SystemExit(f"store.index.tsv:{lineno}: invalid schema_version")
-                  elif key == "signed_at":
-                      if not pos_re.match(sha_or_val) or int(sha_or_val) > u64_max or extra != "":
-                          raise SystemExit(f"store.index.tsv:{lineno}: invalid signed_at {sha_or_val!r}")
-                  elif key == "3dsdb_commit":
-                      if not commit_re.match(sha_or_val) or extra not in ("", dsdb_tpl):
-                          raise SystemExit(f"store.index.tsv:{lineno}: invalid 3dsdb_commit row")
-                  else:
-                      raise SystemExit(f"store.index.tsv:{lineno}: unsupported meta key {key!r}")
-              elif kind == "desc":
-                  if not slug_re.match(key):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid desc platform {key!r}")
-                  if prev_plat.get(kind, "") >= key:
-                      raise SystemExit(f"store.index.tsv:{lineno}: desc platform {key!r} not ascending")
-                  prev_plat[kind] = key
-                  if not hex64_re.match(sha_or_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid desc sha256")
-                  pairs = parse_extra(extra, {"shards", "max_raw", "max_z", "with_desc", "with_shots"}, lineno)
-                  if parse_uint(pairs.get("shards", ""), u32_max, f"line {lineno} shards") != 256:
-                      raise SystemExit(f"store.index.tsv:{lineno}: shards must be 256")
-                  parse_uint(pairs.get("max_raw", ""), 32_768, f"line {lineno} max_raw")
-                  parse_uint(pairs.get("max_z", ""), 16_384, f"line {lineno} max_z")
-                  if "with_desc" in pairs:
-                      parse_uint(pairs["with_desc"], u32_max, f"line {lineno} with_desc")
-                  if "with_shots" in pairs:
-                      parse_uint(pairs["with_shots"], u32_max, f"line {lineno} with_shots")
-                  artifact_rows += 1
-              elif kind in ("shots", "ranks"):
-                  if not slug_re.match(key):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid {kind} platform {key!r}")
-                  if prev_plat.get(kind, "") >= key:
-                      raise SystemExit(f"store.index.tsv:{lineno}: {kind} platform {key!r} not ascending")
-                  prev_plat[kind] = key
-                  if not hex64_re.match(sha_or_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid {kind} sha256")
-                  pairs = parse_extra(extra, {"packed_sha256", "path"}, lineno)
-                  expected_path = f"{kind}/{key}.{kind}.tsv.gz"
-                  if pairs.get("path") != expected_path:
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid path {pairs.get('path')!r}")
-                  if not hex64_re.match(pairs.get("packed_sha256", "")):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid packed_sha256")
-                  artifact_rows += 1
-              elif kind == "collections":
-                  if key != "all" or seen_collections:
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid or duplicate collections row")
-                  seen_collections = True
-                  if not hex64_re.match(sha_or_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections sha256")
-                  pairs = parse_extra(extra, {"entries", "packed_sha256", "path"}, lineno)
-                  if pairs.get("path") != "collections.tsv.gz":
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections path")
-                  if not hex64_re.match(pairs.get("packed_sha256", "")):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections packed_sha256")
-                  if "entries" in pairs:
-                      parse_uint(pairs["entries"], 8_192, f"line {lineno} entries")
-                  artifact_rows += 1
+              is_v2 = expected_ver == "2"
+              sec_order = (
+                  {"meta": 0, "desc": 1, "desc_pack": 2, "shots": 3, "collections": 4, "hub": 5, "ranks": 6}
+                  if is_v2
+                  else {"meta": 0, "desc": 1, "shots": 2, "collections": 3, "ranks": 4}
+              )
 
-          if seen_meta != {"schema_version", "signed_at", "3dsdb_commit"}:
-              raise SystemExit(f"out/store.index.tsv missing required meta rows: {sorted(seen_meta)!r}")
-          if artifact_rows == 0:
-              raise SystemExit("out/store.index.tsv contains zero artifact rows")
+              seen_meta: set[str] = set()
+              prev_sec = -1
+              prev_plat: dict[str, str] = {}
+              seen_collections = False
+              seen_hub = False
+              artifact_rows = 0
+
+              for lineno, line in enumerate(lines[1:], start=2):
+                  lbl = f"{idx.name}:{lineno}"
+                  cols = line.split("\t")
+                  if len(cols) != 7:
+                      raise SystemExit(f"{lbl}: expected 7 columns, got {len(cols)}")
+                  kind, key, sha_or_val, raw_s, packed_s, count_s, extra = cols
+                  if kind not in sec_order:
+                      raise SystemExit(f"{lbl}: unknown kind {kind!r}")
+                  sec = sec_order[kind]
+                  if sec < prev_sec:
+                      raise SystemExit(f"{lbl}: section {kind!r} out of order")
+                  prev_sec = sec
+                  raw_v = parse_uint(raw_s, u64_max, f"{lbl} raw_bytes")
+                  packed_v = parse_uint(packed_s, u64_max, f"{lbl} packed_bytes")
+                  parse_uint(count_s, u32_max, f"{lbl} count")
+
+                  if kind == "meta":
+                      if (raw_s, packed_s, count_s) != ("0", "0", "0"):
+                          raise SystemExit(f"{lbl}: meta numeric columns must be 0")
+                      if key in seen_meta:
+                          raise SystemExit(f"{lbl}: duplicate meta key {key!r}")
+                      seen_meta.add(key)
+                      if key == "schema_version":
+                          if sha_or_val != expected_ver or extra != "":
+                              raise SystemExit(f"{lbl}: invalid schema_version {sha_or_val!r}")
+                      elif key == "signed_at":
+                          if not pos_re.match(sha_or_val) or int(sha_or_val) > u64_max or extra != "":
+                              raise SystemExit(f"{lbl}: invalid signed_at {sha_or_val!r}")
+                      elif key == "3dsdb_commit":
+                          if not commit_re.match(sha_or_val) or extra not in ("", dsdb_tpl):
+                              raise SystemExit(f"{lbl}: invalid 3dsdb_commit row")
+                      else:
+                          raise SystemExit(f"{lbl}: unsupported meta key {key!r}")
+                  elif kind == "desc":
+                      if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
+                          raise SystemExit(f"{lbl}: invalid desc row")
+                      prev_plat[kind] = key
+                      pairs = parse_extra(extra, {"shards", "max_raw", "max_z", "with_desc", "with_shots"}, lbl)
+                      if parse_uint(pairs.get("shards", ""), u32_max, f"{lbl} shards") != 256:
+                          raise SystemExit(f"{lbl}: shards must be 256")
+                      parse_uint(pairs.get("max_raw", ""), 32_768, f"{lbl} max_raw")
+                      parse_uint(pairs.get("max_z", ""), 16_384, f"{lbl} max_z")
+                      if "with_desc" in pairs:
+                          parse_uint(pairs["with_desc"], u32_max, f"{lbl} with_desc")
+                      if "with_shots" in pairs:
+                          parse_uint(pairs["with_shots"], u32_max, f"{lbl} with_shots")
+                      artifact_rows += 1
+                  elif kind == "desc_pack":
+                      if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
+                          raise SystemExit(f"{lbl}: invalid desc_pack row")
+                      prev_plat[kind] = key
+                      if packed_v > 8_388_608:
+                          raise SystemExit(f"{lbl}: desc_pack packed_bytes exceeds 8 MiB")
+                      pairs = parse_extra(extra, {"format", "blocks", "max_raw", "with_desc", "with_shots", "path"}, lbl)
+                      if pairs.get("format") != "kgbd1z32" or pairs.get("path") != f"desc/{key}.kgbd":
+                          raise SystemExit(f"{lbl}: invalid desc_pack format or path")
+                      parse_uint(pairs.get("blocks", ""), 65_534, f"{lbl} blocks")
+                      parse_uint(pairs.get("max_raw", ""), 32_768, f"{lbl} max_raw")
+                      if "with_desc" in pairs:
+                          parse_uint(pairs["with_desc"], u32_max, f"{lbl} with_desc")
+                      if "with_shots" in pairs:
+                          parse_uint(pairs["with_shots"], u32_max, f"{lbl} with_shots")
+                      artifact_rows += 1
+                  elif kind == "shots":
+                      if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
+                          raise SystemExit(f"{lbl}: invalid shots row")
+                      prev_plat[kind] = key
+                      pairs = parse_extra(extra, {"packed_sha256", "path"}, lbl)
+                      if pairs.get("path") != f"shots/{key}.shots.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{lbl}: invalid shots extra")
+                      artifact_rows += 1
+                  elif kind == "collections":
+                      if key != "all" or seen_collections or not hex64_re.match(sha_or_val):
+                          raise SystemExit(f"{lbl}: invalid or duplicate collections row")
+                      seen_collections = True
+                      pairs = parse_extra(extra, {"entries", "packed_sha256", "path"}, lbl)
+                      if pairs.get("path") != "collections.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{lbl}: invalid collections extra")
+                      if "entries" in pairs:
+                          parse_uint(pairs["entries"], 8_192, f"{lbl} entries")
+                      artifact_rows += 1
+                  elif kind == "hub":
+                      if key != "all" or seen_hub or not hex64_re.match(sha_or_val):
+                          raise SystemExit(f"{lbl}: invalid or duplicate hub row")
+                      seen_hub = True
+                      if packed_v > 98_304 or raw_v > 524_288:
+                          raise SystemExit(f"{lbl}: hub size out of bounds")
+                      pairs = parse_extra(extra, {"shelves", "rows", "packed_sha256", "path"}, lbl)
+                      if pairs.get("path") != "discovery.hub.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{lbl}: invalid hub extra")
+                      parse_uint(pairs.get("shelves", ""), 32, f"{lbl} shelves")
+                      parse_uint(pairs.get("rows", ""), 4_096, f"{lbl} rows")
+                      artifact_rows += 1
+                  elif kind == "ranks":
+                      if not slug_re.match(key) or prev_plat.get(kind, "") >= key or not hex64_re.match(sha_or_val):
+                          raise SystemExit(f"{lbl}: invalid ranks row")
+                      prev_plat[kind] = key
+                      if is_v2:
+                          pairs = parse_extra(extra, {"schema", "packed_sha256", "path"}, lbl)
+                          if pairs.get("schema") != "2" or pairs.get("path") != f"ranks/v2/{key}.ranks.tsv.gz":
+                              raise SystemExit(f"{lbl}: invalid v2 ranks extra")
+                      else:
+                          pairs = parse_extra(extra, {"packed_sha256", "path"}, lbl)
+                          if pairs.get("path") != f"ranks/{key}.ranks.tsv.gz":
+                              raise SystemExit(f"{lbl}: invalid v1 ranks extra")
+                      if not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{lbl}: invalid ranks packed_sha256")
+                      artifact_rows += 1
+
+              if seen_meta != {"schema_version", "signed_at", "3dsdb_commit"}:
+                  raise SystemExit(f"{idx} missing required meta rows: {sorted(seen_meta)!r}")
+              if artifact_rows == 0:
+                  raise SystemExit(f"{idx} contains zero artifact rows")
+
+          validate_index_file(out_dir / "store.index.tsv", "1")
+          validate_index_file(out_dir / "store.index.v2.tsv", "2")
           PY_SIGN_VALIDATE
-          rm -f out/store.index.tsv.sig
+          rm -f out/store.index.tsv.sig out/store.index.v2.tsv.sig
           key="$RUNNER_TEMP/signing.pem"
           sig_part="$RUNNER_TEMP/store.index.tsv.sig.part"
-          trap 'rm -f "$key" "$sig_part"' EXIT
+          sig_v2_part="$RUNNER_TEMP/store.index.v2.tsv.sig.part"
+          trap 'rm -f "$key" "$sig_part" "$sig_v2_part"' EXIT
           (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
           openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.tsv -out "$sig_part"
+          openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.v2.tsv -out "$sig_v2_part"
           rm -f "$key"
           test "$(wc -c < "$sig_part")" -eq 64
+          test "$(wc -c < "$sig_v2_part")" -eq 64
           openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile "$sig_part"
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.v2.tsv -sigfile "$sig_v2_part"
           mv "$sig_part" out/store.index.tsv.sig
+          mv "$sig_v2_part" out/store.index.v2.tsv.sig
           test "$(wc -c < out/store.index.tsv.sig)" -eq 64
+          test "$(wc -c < out/store.index.v2.tsv.sig)" -eq 64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: store-extras-signature
           if-no-files-found: error
           retention-days: 7
-          path: out/store.index.tsv.sig
+          path: |
+            out/store.index.tsv.sig
+            out/store.index.v2.tsv.sig
 
   publish:
     needs: [build, sign]
@@ -566,12 +701,16 @@ jobs:
             echo "::error::store.pub is missing; refusing to publish unsigned store artifacts."
             exit 1
           fi
-          if [ -L out/store.index.tsv ] || [ ! -f out/store.index.tsv ] || [ -L out/store.index.tsv.sig ] || [ ! -f out/store.index.tsv.sig ]; then
-            echo "::error::Missing or non-regular out/store.index.tsv or out/store.index.tsv.sig."
-            exit 1
-          fi
+          for f in out/store.index.tsv out/store.index.tsv.sig out/store.index.v2.tsv out/store.index.v2.tsv.sig; do
+            if [ -L "$f" ] || [ ! -f "$f" ]; then
+              echo "::error::Missing or non-regular $f."
+              exit 1
+            fi
+          done
           test "$(wc -c < out/store.index.tsv.sig)" -eq 64
+          test "$(wc -c < out/store.index.v2.tsv.sig)" -eq 64
           openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile out/store.index.tsv.sig
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.v2.tsv -sigfile out/store.index.v2.tsv.sig
           python3 -I -B - <<'PY_VERIFY_BUNDLE'
           import gzip
           import hashlib
@@ -579,6 +718,8 @@ jobs:
           import os
           import re
           import stat
+          import struct
+          import zlib
           from pathlib import Path
 
           out_dir = Path("out")
@@ -602,17 +743,14 @@ jobs:
                       raise SystemExit(f"non-regular or symlink file under out/: {p}")
                   actual_files.add(p.relative_to(out_dir).as_posix())
 
-          idx_path = out_dir / "store.index.tsv"
-          sig_path = out_dir / "store.index.tsv.sig"
-          if idx_path.lstat().st_size > 65_536 or sig_path.lstat().st_size != 64:
-              raise SystemExit("invalid store.index.tsv or signature size")
-          lines = idx_path.read_text(encoding="utf-8").splitlines()
-          if not lines or lines[0] != "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra":
-              raise SystemExit("invalid store.index.tsv header")
-
           hex64_re = re.compile(r"^[0-9a-f]{64}$")
           slug_re = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-          expected_files: set[str] = {"store.index.tsv", "store.index.tsv.sig"}
+          expected_files: set[str] = {
+              "store.index.tsv",
+              "store.index.tsv.sig",
+              "store.index.v2.tsv",
+              "store.index.v2.tsv.sig",
+          }
           expected_dirs: set[str] = set()
 
           def parse_extra(extra: str) -> dict[str, str]:
@@ -624,11 +762,20 @@ jobs:
                   out[k] = v
               return out
 
-          def verify_gzip_file(path: Path, raw_sha: str, raw_bytes: int, packed_sha: str, packed_bytes: int) -> None:
+          def verify_gzip_file(
+              path: Path,
+              raw_sha: str,
+              raw_bytes: int,
+              packed_sha: str,
+              packed_bytes: int,
+              *,
+              max_packed: int = 262_144,
+              max_raw: int = 1_048_576,
+          ) -> None:
               st = path.lstat()
               if not stat.S_ISREG(st.st_mode):
                   raise SystemExit(f"{path}: not a regular file")
-              if st.st_size != packed_bytes or packed_bytes > 262_144 or raw_bytes > 1_048_576:
+              if st.st_size != packed_bytes or packed_bytes > max_packed or raw_bytes > max_raw:
                   raise SystemExit(f"{path}: size mismatch or out of bounds")
               packed = path.read_bytes()
               if len(packed) != packed_bytes or hashlib.sha256(packed).hexdigest() != packed_sha:
@@ -638,83 +785,148 @@ jobs:
               if len(raw) != raw_bytes or hashlib.sha256(raw).hexdigest() != raw_sha:
                   raise SystemExit(f"{path}: decompressed sha256 or byte size mismatch")
 
-          for lineno, line in enumerate(lines[1:], start=2):
-              cols = line.split("\t")
-              if len(cols) != 7:
-                  raise SystemExit(f"store.index.tsv:{lineno}: expected 7 columns")
-              kind, key, sha_val, raw_s, packed_s, count_s, extra = cols
-              if kind == "meta":
-                  continue
-              if kind == "desc":
-                  if not slug_re.match(key) or not hex64_re.match(sha_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid desc row")
-                  manifest_rel = f"desc/{key}/manifest.tsv"
-                  manifest_path = out_dir / manifest_rel
-                  if not manifest_path.exists() or not stat.S_ISREG(manifest_path.lstat().st_mode):
-                      raise SystemExit(f"missing or non-regular {manifest_path}")
-                  m_bytes = manifest_path.read_bytes()
-                  if len(m_bytes) > 65_536 or hashlib.sha256(m_bytes).hexdigest() != sha_val:
-                      raise SystemExit(f"{manifest_path}: manifest sha256 or size mismatch")
-                  m_lines = m_bytes.decode("utf-8").splitlines()
-                  if len(m_lines) != 257 or m_lines[0] != "shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256":
-                      raise SystemExit(f"{manifest_path}: invalid 256-row manifest structure")
-                  expected_dirs.update({"desc", f"desc/{key}"})
-                  expected_files.add(manifest_rel)
-                  sum_raw = 0
-                  sum_z = 0
-                  sum_keys = 0
-                  for idx, mline in enumerate(m_lines[1:]):
-                      mcols = mline.split("\t")
-                      if len(mcols) != 6 or mcols[0] != f"{idx:02x}" or not hex64_re.match(mcols[5]):
-                          raise SystemExit(f"{manifest_path}: invalid shard row {idx}")
-                      s_raw, s_z, s_keys = int(mcols[1]), int(mcols[2]), int(mcols[3])
-                      shard_rel = f"desc/{key}/{idx:02x}.z"
-                      shard_path = out_dir / shard_rel
-                      if not shard_path.exists() or not stat.S_ISREG(shard_path.lstat().st_mode):
-                          raise SystemExit(f"missing or non-regular shard {shard_path}")
-                      blob = shard_path.read_bytes()
-                      if len(blob) != s_z or hashlib.sha256(blob).hexdigest() != mcols[5]:
-                          raise SystemExit(f"{shard_path}: shard size or sha256 mismatch")
-                      expected_files.add(shard_rel)
-                      sum_raw += s_raw
-                      sum_z += s_z
-                      sum_keys += s_keys
-                  if (sum_raw, sum_z, sum_keys) != (int(raw_s), int(packed_s), int(count_s)):
-                      raise SystemExit(f"{manifest_path}: aggregate totals disagree with store.index.tsv")
-              elif kind == "shots":
-                  if not slug_re.match(key) or not hex64_re.match(sha_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid shots row")
-                  pairs = parse_extra(extra)
-                  rel = f"shots/{key}.shots.tsv.gz"
-                  if pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid shots extra")
-                  expected_dirs.add("shots")
-                  expected_files.add(rel)
-                  verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
-              elif kind == "collections":
-                  if key != "all" or not hex64_re.match(sha_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections row")
-                  pairs = parse_extra(extra)
-                  if pairs.get("path") != "collections.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid collections extra")
-                  expected_files.add("collections.tsv.gz")
-                  verify_gzip_file(
-                      out_dir / "collections.tsv.gz",
-                      sha_val,
-                      int(raw_s),
-                      pairs["packed_sha256"],
-                      int(packed_s),
-                  )
-              elif kind == "ranks":
-                  if not slug_re.match(key) or not hex64_re.match(sha_val):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid ranks row")
-                  pairs = parse_extra(extra)
-                  rel = f"ranks/{key}.ranks.tsv.gz"
-                  if pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
-                      raise SystemExit(f"store.index.tsv:{lineno}: invalid ranks extra")
-                  verify_gzip_file(Path(rel), sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
-              else:
-                  raise SystemExit(f"store.index.tsv:{lineno}: unexpected kind {kind!r}")
+          def verify_index_bundle(idx_name: str, expected_ver: str) -> None:
+              idx_path = out_dir / idx_name
+              sig_path = out_dir / f"{idx_name}.sig"
+              if idx_path.lstat().st_size > 65_536 or sig_path.lstat().st_size != 64:
+                  raise SystemExit(f"invalid {idx_name} or signature size")
+              lines = idx_path.read_text(encoding="utf-8").splitlines()
+              if not lines or lines[0] != "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra":
+                  raise SystemExit(f"invalid {idx_name} header")
+              is_v2 = expected_ver == "2"
+
+              for lineno, line in enumerate(lines[1:], start=2):
+                  cols = line.split("\t")
+                  if len(cols) != 7:
+                      raise SystemExit(f"{idx_name}:{lineno}: expected 7 columns")
+                  kind, key, sha_val, raw_s, packed_s, count_s, extra = cols
+                  if kind == "meta":
+                      if key == "schema_version" and sha_val != expected_ver:
+                          raise SystemExit(f"{idx_name}:{lineno}: schema_version mismatch")
+                      continue
+                  if kind == "desc":
+                      if not slug_re.match(key) or not hex64_re.match(sha_val):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid desc row")
+                      manifest_rel = f"desc/{key}/manifest.tsv"
+                      manifest_path = out_dir / manifest_rel
+                      if not manifest_path.exists() or not stat.S_ISREG(manifest_path.lstat().st_mode):
+                          raise SystemExit(f"missing or non-regular {manifest_path}")
+                      m_bytes = manifest_path.read_bytes()
+                      if len(m_bytes) > 65_536 or hashlib.sha256(m_bytes).hexdigest() != sha_val:
+                          raise SystemExit(f"{manifest_path}: manifest sha256 or size mismatch")
+                      m_lines = m_bytes.decode("utf-8").splitlines()
+                      if len(m_lines) != 257 or m_lines[0] != "shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256":
+                          raise SystemExit(f"{manifest_path}: invalid 256-row manifest structure")
+                      expected_dirs.update({"desc", f"desc/{key}"})
+                      expected_files.add(manifest_rel)
+                      sum_raw = 0
+                      sum_z = 0
+                      sum_keys = 0
+                      for idx, mline in enumerate(m_lines[1:]):
+                          mcols = mline.split("\t")
+                          if len(mcols) != 6 or mcols[0] != f"{idx:02x}" or not hex64_re.match(mcols[5]):
+                              raise SystemExit(f"{manifest_path}: invalid shard row {idx}")
+                          s_raw, s_z, s_keys = int(mcols[1]), int(mcols[2]), int(mcols[3])
+                          shard_rel = f"desc/{key}/{idx:02x}.z"
+                          shard_path = out_dir / shard_rel
+                          if not shard_path.exists() or not stat.S_ISREG(shard_path.lstat().st_mode):
+                              raise SystemExit(f"missing or non-regular shard {shard_path}")
+                          blob = shard_path.read_bytes()
+                          if len(blob) != s_z or hashlib.sha256(blob).hexdigest() != mcols[5]:
+                              raise SystemExit(f"{shard_path}: shard size or sha256 mismatch")
+                          expected_files.add(shard_rel)
+                          sum_raw += s_raw
+                          sum_z += s_z
+                          sum_keys += s_keys
+                      if (sum_raw, sum_z, sum_keys) != (int(raw_s), int(packed_s), int(count_s)):
+                          raise SystemExit(f"{manifest_path}: aggregate totals disagree with {idx_name}")
+                  elif kind == "desc_pack" and is_v2:
+                      if not slug_re.match(key) or not hex64_re.match(sha_val):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid desc_pack row")
+                      pairs = parse_extra(extra)
+                      rel = f"desc/{key}.kgbd"
+                      if pairs.get("format") != "kgbd1z32" or pairs.get("path") != rel:
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid desc_pack extra")
+                      p = out_dir / rel
+                      if not p.exists() or not stat.S_ISREG(p.lstat().st_mode):
+                          raise SystemExit(f"missing or non-regular {p}")
+                      blob = p.read_bytes()
+                      if len(blob) != int(packed_s) or len(blob) < 32 or len(blob) > 8_388_608:
+                          raise SystemExit(f"{p}: size mismatch or out of bounds")
+                      if hashlib.sha256(blob).hexdigest() != sha_val:
+                          raise SystemExit(f"{p}: sha256 mismatch")
+                      magic, _flags, entry_sz, entry_cnt, blk_cnt, _bt_off, _data_off, hdr_crc = struct.unpack_from(
+                          "<8sHHIIIII", blob, 0
+                      )
+                      if magic != b"KGBD1Z32" or entry_sz != 20 or entry_cnt != int(count_s) or blk_cnt != int(pairs["blocks"]):
+                          raise SystemExit(f"{p}: KGBD1Z32 header fields mismatch")
+                      if (zlib.crc32(blob[:28]) & 0xFFFF_FFFF) != hdr_crc:
+                          raise SystemExit(f"{p}: KGBD1Z32 header CRC32 mismatch")
+                      expected_dirs.add("desc")
+                      expected_files.add(rel)
+                  elif kind == "shots":
+                      if not slug_re.match(key) or not hex64_re.match(sha_val):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid shots row")
+                      pairs = parse_extra(extra)
+                      rel = f"shots/{key}.shots.tsv.gz"
+                      if pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid shots extra")
+                      expected_dirs.add("shots")
+                      expected_files.add(rel)
+                      verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
+                  elif kind == "collections":
+                      if key != "all" or not hex64_re.match(sha_val):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid collections row")
+                      pairs = parse_extra(extra)
+                      if pairs.get("path") != "collections.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid collections extra")
+                      expected_files.add("collections.tsv.gz")
+                      verify_gzip_file(
+                          out_dir / "collections.tsv.gz",
+                          sha_val,
+                          int(raw_s),
+                          pairs["packed_sha256"],
+                          int(packed_s),
+                      )
+                  elif kind == "hub" and is_v2:
+                      if key != "all" or not hex64_re.match(sha_val):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid hub row")
+                      pairs = parse_extra(extra)
+                      if pairs.get("path") != "discovery.hub.tsv.gz" or not hex64_re.match(pairs.get("packed_sha256", "")):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid hub extra")
+                      expected_files.add("discovery.hub.tsv.gz")
+                      verify_gzip_file(
+                          out_dir / "discovery.hub.tsv.gz",
+                          sha_val,
+                          int(raw_s),
+                          pairs["packed_sha256"],
+                          int(packed_s),
+                          max_packed=98_304,
+                          max_raw=524_288,
+                      )
+                  elif kind == "ranks":
+                      if not slug_re.match(key) or not hex64_re.match(sha_val):
+                          raise SystemExit(f"{idx_name}:{lineno}: invalid ranks row")
+                      pairs = parse_extra(extra)
+                      if is_v2:
+                          rel = f"ranks/v2/{key}.ranks.tsv.gz"
+                          if pairs.get("schema") != "2" or pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
+                              raise SystemExit(f"{idx_name}:{lineno}: invalid v2 ranks extra")
+                          expected_dirs.update({"ranks", "ranks/v2"})
+                          expected_files.add(rel)
+                          verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
+                      else:
+                          rel = f"ranks/{key}.ranks.tsv.gz"
+                          if pairs.get("path") != rel or not hex64_re.match(pairs.get("packed_sha256", "")):
+                              raise SystemExit(f"{idx_name}:{lineno}: invalid v1 ranks extra")
+                          expected_dirs.add("ranks")
+                          expected_files.add(rel)
+                          verify_gzip_file(out_dir / rel, sha_val, int(raw_s), pairs["packed_sha256"], int(packed_s))
+                  else:
+                      raise SystemExit(f"{idx_name}:{lineno}: unexpected kind {kind!r}")
+
+          verify_index_bundle("store.index.tsv", "1")
+          verify_index_bundle("store.index.v2.tsv", "2")
 
           if actual_files != expected_files:
               extra_f = sorted(actual_files - expected_files)
@@ -724,28 +936,36 @@ jobs:
               extra_d = sorted(actual_dirs - expected_dirs)
               missing_d = sorted(expected_dirs - actual_dirs)
               raise SystemExit(f"out/ directory set mismatch: extra={extra_d!r} missing={missing_d!r}")
-          print(f"Verified exact signed bundle ({len(expected_files)} files, zero extra entries)")
+          print(f"Verified exact signed v1+v2 bundle ({len(expected_files)} files, zero extra entries)")
           PY_VERIFY_BUNDLE
-          rm -rf desc shots
+          rm -rf desc shots ranks/v2
+          mkdir -p ranks
           cp -R out/desc desc
           cp -R out/shots shots
+          cp -R out/ranks/v2 ranks/v2
           cp out/collections.tsv.gz collections.tsv.gz
+          cp out/discovery.hub.tsv.gz discovery.hub.tsv.gz
           cp out/store.index.tsv store.index.tsv
           cp out/store.index.tsv.sig store.index.tsv.sig
+          cp out/store.index.v2.tsv store.index.v2.tsv
+          cp out/store.index.v2.tsv.sig store.index.v2.tsv.sig
           rm -rf out
           openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.tsv -sigfile store.index.tsv.sig
+          openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in store.index.v2.tsv -sigfile store.index.v2.tsv.sig
           signed_at=$(awk -F '\t' '$1 == "meta" && $2 == "signed_at" { print $3; exit }' store.index.tsv)
           dsdb_commit=$(awk -F '\t' '$1 == "meta" && $2 == "3dsdb_commit" { print $3; exit }' store.index.tsv)
           SOURCE_DATE_EPOCH="$signed_at" python3 -I -B scripts/build_index.py \
             --data-dir . \
             --3dsdb-commit "$dsdb_commit" \
-            --out "$RUNNER_TEMP/verify.store.index.tsv"
+            --out "$RUNNER_TEMP/verify.store.index.tsv" \
+            --out-v2 "$RUNNER_TEMP/verify.store.index.v2.tsv"
           cmp -s store.index.tsv "$RUNNER_TEMP/verify.store.index.tsv"
+          cmp -s store.index.v2.tsv "$RUNNER_TEMP/verify.store.index.v2.tsv"
       - name: Stage artifacts and run offline verification suite
         run: |
           set -euo pipefail
-          git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig
-          for suite in test_prepare_3dsdb.py test_shards.py test_collections.py test_index.py test_hygiene.py; do
+          git add -A -- desc shots ranks/v2 collections.tsv.gz discovery.hub.tsv.gz store.index.tsv store.index.tsv.sig store.index.v2.tsv store.index.v2.tsv.sig
+          for suite in test_prepare_3dsdb.py test_shards.py test_desc_pack.py test_ranks_v2.py test_hub.py test_collections.py test_index.py test_hygiene.py; do
             python3 -I -B "tests/$suite"
           done
           python3 -I -B scripts/validate_collections.py --collections-dir collections --audit-dir audit
@@ -754,7 +974,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if git diff --cached --quiet -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig; then
+          if git diff --cached --quiet -- desc shots ranks/v2 collections.tsv.gz discovery.hub.tsv.gz store.index.tsv store.index.tsv.sig store.index.v2.tsv store.index.v2.tsv.sig; then
             echo "Store artifacts are unchanged."
             exit 0
           fi

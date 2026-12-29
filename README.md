@@ -7,11 +7,17 @@ On-demand game descriptions, screenshot pointer manifests, curated discovery col
 | Path | Holds |
 | --- | --- |
 | [`scripts/common.py`](scripts/common.py) | Shared deterministic zlib/gzip, CRC32 sharding, SHA-256, and TSV escaping helpers |
+| [`scripts/v2_common.py`](scripts/v2_common.py) | Shared v2 constants, `KGBD1-Z32` pack verification, ranks v2, and Discovery Hub validators |
+| [`scripts/catalog_match.py`](scripts/catalog_match.py) | Read-only catalog loader and seed-table title/stem matching helpers |
 | [`scripts/prepare_3dsdb.py`](scripts/prepare_3dsdb.py) | Deterministic converter turning a sparse `ghost-land/3dsdb` checkout and `games.tsv` into `games.json` and `media-manifest.json` |
 | [`scripts/build_shards.py`](scripts/build_shards.py) | Deterministic 256-shard description and screenshot pointer builder for `3ds`, `nds`, and `dsi` |
+| [`scripts/build_desc_pack.py`](scripts/build_desc_pack.py) | Deterministic `KGBD1-Z32` solid description pack builder emitting `desc/<sys>.kgbd` with round-trip verification |
+| [`scripts/build_ranks_v2.py`](scripts/build_ranks_v2.py) | Multi-signal v2 ranks builder emitting `ranks/v2/<sys>.ranks.tsv.gz` from legal public signals |
+| [`scripts/build_hub.py`](scripts/build_hub.py) | Deterministic Discovery Hub builder emitting `discovery.hub.tsv.gz` (`kgb-hub\t1`, `<= 96 KiB`) |
 | [`scripts/validate_collections.py`](scripts/validate_collections.py) | Five-layer fake-out audit validator for curated collections |
 | [`scripts/build_collections.py`](scripts/build_collections.py) | Validated curated collections packer emitting deterministic `collections.tsv.gz` |
-| [`scripts/build_index.py`](scripts/build_index.py) | Deterministic `store.index.tsv` master manifest builder ready for Ed25519 signing |
+| [`scripts/build_index.py`](scripts/build_index.py) | Deterministic dual manifest builder emitting frozen v1 `store.index.tsv` and additive v2 `store.index.v2.tsv` |
+| [`data/`](data/) | Curated legal public Investor Relations sales (`sales_ir.tsv`) and mood/blurb seed tables (`mood_tags.tsv`) |
 | [`schemas/formats.md`](schemas/formats.md) | Byte-level and TSV specifications for shards, screenshot pointers, collections, ranks, and `store.index.tsv` |
 | [`collections/`](collections/) | Verified curated collection definitions (`catalog.tsv` and `<id>.tsv`) |
 | [`audit/`](audit/) | Mandatory fake-out verification logs (`<id>.audit.tsv` and `excluded_fakeouts.tsv`) |
@@ -24,12 +30,15 @@ Full byte-level specifications live in [`schemas/formats.md`](schemas/formats.md
 
 | Artifact | Purpose | Preload policy |
 | --- | --- | --- |
-| `store.index.tsv` + `store.index.tsv.sig` | Ed25519-signed master manifest pinning shard manifests, screenshot tables, collections, ranks, and upstream `3dsdb` commit SHA | Preloaded (~1 KB) |
+| `store.index.tsv` + `store.index.tsv.sig` | Frozen Ed25519-signed v1 master manifest (`schema_version=1`) kept 100% compatible with older clients | Preloaded (~1 KB) |
+| `store.index.v2.tsv` + `store.index.v2.tsv.sig` | Additive Ed25519-signed v2 master manifest (`schema_version=2`) pinning solid `.kgbd` packs, `discovery.hub.tsv.gz`, and `ranks/v2/` | Preloaded (~8 KB) |
 | `desc/<sys>/<00..ff>.z` | 256 zlib-compressed on-demand shards per platform (`3ds`, `nds`, `dsi`) with deduplicated descriptions and per-title screenshot pointers | On-demand (~5–6 KB per Details open; 0 bytes preloaded) |
+| `desc/<sys>.kgbd` | Single deterministic `KGBD1-Z32` solid description pack per platform with globally deduplicated <= 32 KiB zlib blocks | Optional single-file cache (~0.2–1.2 MiB) |
 | `desc/<sys>/manifest.tsv` | 256-row per-shard integrity manifest (`raw_bytes`, `z_bytes`, `keys`, `texts`, `sha256`) pinned by `store.index.tsv` | Verification manifest |
 | `shots/<sys>.shots.tsv.gz` | Compact gzipped table of verified `3dsdb` screenshot folders and counts (`3ds` and `dsi`) | Optional lightweight preload (~18 KB gzipped for 3DS) |
 | `collections.tsv.gz` | Compact gzipped curated shelves across platforms (`C` headers and `M` ranked memberships) | Preloaded (~10 KB gzipped) |
-| `ranks/<sys>.ranks.tsv.gz` | Optional lazy per-platform popularity, critic, and RetroAchievements metrics table | Lazy per platform (~10–15 KB gzipped) |
+| `discovery.hub.tsv.gz` | Preloaded cross-platform Discovery Hub (`kgb-hub\t1`, `S`/`G`/`R` sections, <= 96 KiB) spanning all 26 Store platforms | Preloaded (~44 KB gzipped) |
+| `ranks/v2/<sys>.ranks.tsv.gz` | Lazy 11-column per-platform ranks table fusing legal IR sales, RetroAchievements metrics, curated tags, and optional Wikimedia pageviews | Lazy per platform (~1–26 KB gzipped) |
 
 ## Five-layer fake-out audit protocol
 

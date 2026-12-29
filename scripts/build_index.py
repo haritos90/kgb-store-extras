@@ -30,6 +30,7 @@ def _load_common():
 
 
 common = _load_common()
+v2 = common.load_sibling(__file__, "v2_common")
 
 MANIFEST_HEADER = common.MANIFEST_HEADER
 INDEX_HEADER = "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra"
@@ -48,6 +49,15 @@ SECTION_ORDER = {
     "shots": 2,
     "collections": 3,
     "ranks": 4,
+}
+SECTION_ORDER_V2 = {
+    "meta": 0,
+    "desc": 1,
+    "desc_pack": 2,
+    "shots": 3,
+    "collections": 4,
+    "hub": 5,
+    "ranks": 6,
 }
 
 
@@ -753,12 +763,265 @@ def build_index_text(
     return text
 
 
+def verify_desc_pack_file(pack_path: Path) -> tuple[str, str, int, int, int, str]:
+    """Verify a `desc/<sys>.kgbd` solid description pack and return index row fields."""
+    name = pack_path.name
+    if not name.endswith(".kgbd"):
+        raise ValueError(f"unexpected desc pack filename: {name}")
+    platform = name[: -len(".kgbd")]
+    common.validate_slug_ascii(platform, common.MAX_PLATFORM_LEN, context=f"{pack_path} platform")
+    blob = pack_path.read_bytes()
+    stats = v2.verify_desc_pack_bytes(blob, context=str(pack_path))
+    extra = (
+        f"format=kgbd1z32;blocks={stats['block_count']};max_raw={stats['max_raw']};"
+        f"with_desc={stats['with_desc']};with_shots={stats['with_shots']};path=desc/{name}"
+    )
+    return (
+        platform,
+        stats["sha256"],
+        stats["raw_bytes"],
+        stats["packed_bytes"],
+        stats["entry_count"],
+        extra,
+    )
+
+
+def validate_store_index_v2_text(text: str) -> None:
+    """Validate rendered `store.index.v2.tsv` (`schema_version=2`)."""
+    raw_bytes = text.encode("utf-8")
+    if len(raw_bytes) > common.MAX_INDEX_BYTES:
+        raise ValueError(f"store.index.v2.tsv size {len(raw_bytes)} exceeds limit {common.MAX_INDEX_BYTES}")
+    lines = common.split_lf_lines(text, context="store.index.v2.tsv")
+    if not lines or lines[0] != INDEX_HEADER:
+        raise ValueError(f"store.index.v2.tsv: bad header {lines[:1]}")
+
+    seen_meta: set[str] = set()
+    prev_section = -1
+    prev_platform: dict[str, str] = {}
+    seen_collections = False
+    seen_hub = False
+    artifact_rows = 0
+
+    for lineno, line in enumerate(lines[1:], start=2):
+        cols = line.split("\t")
+        if len(cols) != 7:
+            raise ValueError(f"store.index.v2.tsv:{lineno}: expected 7 columns, got {len(cols)}")
+        kind, key, hash_or_val, raw_col, packed_col, count_col, extra = cols
+        if kind not in SECTION_ORDER_V2:
+            raise ValueError(f"store.index.v2.tsv:{lineno}: unknown kind {kind!r}")
+        sec = SECTION_ORDER_V2[kind]
+        if sec < prev_section:
+            raise ValueError(f"store.index.v2.tsv:{lineno}: section {kind!r} out of canonical order")
+        prev_section = sec
+
+        common.parse_canon_uint(raw_col, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} raw_bytes")
+        common.parse_canon_uint(packed_col, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} packed_bytes")
+        common.parse_canon_uint(count_col, max_val=common.U32_MAX, context=f"store.index.v2.tsv:{lineno} count")
+
+        if kind == "meta":
+            common.validate_plain_text(hash_or_val, context=f"store.index.v2.tsv:{lineno} meta value", allow_lf_tab=False)
+            common.validate_plain_text(extra, context=f"store.index.v2.tsv:{lineno} meta extra", allow_lf_tab=False)
+            if key in seen_meta:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: duplicate meta key {key!r}")
+            seen_meta.add(key)
+            if key == "schema_version":
+                ver = common.parse_canon_uint(hash_or_val, max_val=common.U32_MAX, context=f"store.index.v2.tsv:{lineno}")
+                if ver != v2.SCHEMA_VERSION_V2:
+                    raise ValueError(f"store.index.v2.tsv:{lineno}: expected schema_version 2, got {ver}")
+            elif key == "signed_at":
+                common.parse_canon_uint(
+                    hash_or_val, min_val=1, max_val=common.U64_MAX, context=f"store.index.v2.tsv:{lineno} signed_at"
+                )
+            elif key == "3dsdb_commit":
+                if not common.COMMIT_RE.match(hash_or_val):
+                    raise ValueError(f"store.index.v2.tsv:{lineno}: invalid 3dsdb_commit {hash_or_val!r}")
+                if extra:
+                    validate_dsdb_url_template(extra)
+            else:
+                common.validate_slug_ascii(key, 32, context=f"store.index.v2.tsv:{lineno} meta key")
+        elif kind == "desc":
+            common.validate_slug_ascii(key, common.MAX_PLATFORM_LEN, context=f"store.index.v2.tsv:{lineno} platform")
+            prev = prev_platform.get(kind, "")
+            if prev and key <= prev:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: desc platform {key!r} not strictly ascending")
+            prev_platform[kind] = key
+            if not common.SHA256_HEX_RE.match(hash_or_val):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid sha256 {hash_or_val!r}")
+            pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            shards = common.parse_canon_uint(pairs.get("shards", ""), max_val=common.U32_MAX, context=f"v2:{lineno}")
+            max_raw = common.parse_canon_uint(pairs.get("max_raw", ""), max_val=common.MAX_SHARD_RAW_BYTES, context=f"v2:{lineno}")
+            max_z = common.parse_canon_uint(pairs.get("max_z", ""), max_val=common.MAX_SHARD_COMPRESSED_BYTES, context=f"v2:{lineno}")
+            if shards != common.SHARD_COUNT or max_raw > common.MAX_SHARD_RAW_BYTES or max_z > common.MAX_SHARD_COMPRESSED_BYTES:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: desc shard limits out of bounds")
+            artifact_rows += 1
+        elif kind == "desc_pack":
+            common.validate_slug_ascii(key, common.MAX_PLATFORM_LEN, context=f"store.index.v2.tsv:{lineno} platform")
+            prev = prev_platform.get(kind, "")
+            if prev and key <= prev:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: desc_pack platform {key!r} not strictly ascending")
+            prev_platform[kind] = key
+            if not common.SHA256_HEX_RE.match(hash_or_val):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid desc_pack sha256")
+            pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            if pairs.get("format") != "kgbd1z32":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid desc_pack format {pairs.get('format')!r}")
+            common.parse_canon_uint(pairs.get("blocks", ""), max_val=v2.MAX_DESC_PACK_BLOCKS, context=f"v2:{lineno} blocks")
+            common.parse_canon_uint(pairs.get("max_raw", ""), max_val=v2.MAX_DESC_PACK_BLOCK_RAW, context=f"v2:{lineno} max_raw")
+            if "with_desc" in pairs:
+                common.parse_canon_uint(pairs["with_desc"], max_val=common.U32_MAX, context=f"v2:{lineno}")
+            if "with_shots" in pairs:
+                common.parse_canon_uint(pairs["with_shots"], max_val=common.U32_MAX, context=f"v2:{lineno}")
+            if pairs.get("path") != f"desc/{key}.kgbd":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid desc_pack path {pairs.get('path')!r}")
+            validate_rel_path(pairs["path"], context=f"store.index.v2.tsv:{lineno} path")
+            artifact_rows += 1
+        elif kind == "shots":
+            common.validate_slug_ascii(key, common.MAX_PLATFORM_LEN, context=f"store.index.v2.tsv:{lineno} platform")
+            prev = prev_platform.get(kind, "")
+            if prev and key <= prev:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: shots platform {key!r} not strictly ascending")
+            prev_platform[kind] = key
+            if not common.SHA256_HEX_RE.match(hash_or_val):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid shots sha256")
+            pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            if pairs.get("path") != f"shots/{key}.shots.tsv.gz":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid shots path {pairs.get('path')!r}")
+            if not common.SHA256_HEX_RE.match(pairs.get("packed_sha256", "")):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid packed_sha256")
+            artifact_rows += 1
+        elif kind == "collections":
+            if key != "all" or seen_collections:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid or duplicate collections row")
+            seen_collections = True
+            if not common.SHA256_HEX_RE.match(hash_or_val):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid collections sha256")
+            pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            if pairs.get("path") != "collections.tsv.gz":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid collections path")
+            if not common.SHA256_HEX_RE.match(pairs.get("packed_sha256", "")):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid packed_sha256")
+            if "entries" in pairs:
+                common.parse_canon_uint(pairs["entries"], max_val=common.U32_MAX, context=f"v2:{lineno}")
+            artifact_rows += 1
+        elif kind == "hub":
+            if key != "all" or seen_hub:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid or duplicate hub row")
+            seen_hub = True
+            if not common.SHA256_HEX_RE.match(hash_or_val):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid hub sha256")
+            pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            if pairs.get("path") != "discovery.hub.tsv.gz":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid hub path {pairs.get('path')!r}")
+            if not common.SHA256_HEX_RE.match(pairs.get("packed_sha256", "")):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid hub packed_sha256")
+            common.parse_canon_uint(pairs.get("shelves", ""), max_val=v2.MAX_HUB_SHELVES, context=f"v2:{lineno} shelves")
+            common.parse_canon_uint(pairs.get("rows", ""), max_val=v2.MAX_HUB_ROWS, context=f"v2:{lineno} rows")
+            artifact_rows += 1
+        elif kind == "ranks":
+            common.validate_slug_ascii(key, common.MAX_PLATFORM_LEN, context=f"store.index.v2.tsv:{lineno} platform")
+            prev = prev_platform.get(kind, "")
+            if prev and key <= prev:
+                raise ValueError(f"store.index.v2.tsv:{lineno}: ranks platform {key!r} not strictly ascending")
+            prev_platform[kind] = key
+            if not common.SHA256_HEX_RE.match(hash_or_val):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid ranks sha256")
+            pairs = dict(parse_extra_pairs(extra, context=f"store.index.v2.tsv:{lineno} extra"))
+            if pairs.get("schema") != "2":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: ranks v2 requires schema=2")
+            if pairs.get("path") != f"ranks/v2/{key}.ranks.tsv.gz":
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid ranks v2 path {pairs.get('path')!r}")
+            if not common.SHA256_HEX_RE.match(pairs.get("packed_sha256", "")):
+                raise ValueError(f"store.index.v2.tsv:{lineno}: invalid ranks packed_sha256")
+            artifact_rows += 1
+
+    for req_meta in ("schema_version", "signed_at", "3dsdb_commit"):
+        if req_meta not in seen_meta:
+            raise ValueError(f"store.index.v2.tsv: missing required meta row {req_meta!r}")
+    if artifact_rows == 0:
+        raise ValueError("store.index.v2.tsv: contains zero artifact rows")
+
+
+def build_index_v2_text(
+    data_dir: Path,
+    dsdb_commit: str,
+    signed_at: int,
+    *,
+    dsdb_url_template: str = common.DSDB_URL_TEMPLATE,
+) -> str:
+    """Inspect and verify all v1+v2 artifacts under `data_dir` and render `store.index.v2.tsv`."""
+    if not common.COMMIT_RE.match(dsdb_commit):
+        raise ValueError(f"invalid --3dsdb-commit SHA (expected 40 lowercase hex chars): {dsdb_commit!r}")
+    if isinstance(signed_at, bool) or not isinstance(signed_at, int) or signed_at <= 0 or signed_at > common.U64_MAX:
+        raise ValueError(f"signed_at must be a positive 64-bit integer (> 0): {signed_at}")
+    validate_dsdb_url_template(dsdb_url_template)
+
+    rows = [
+        INDEX_HEADER,
+        f"meta\tschema_version\t{v2.SCHEMA_VERSION_V2}\t0\t0\t0\t",
+        f"meta\tsigned_at\t{signed_at}\t0\t0\t0\t",
+        f"meta\t3dsdb_commit\t{dsdb_commit}\t0\t0\t0\t{dsdb_url_template}",
+    ]
+
+    artifact_count = 0
+
+    desc_root = data_dir / "desc"
+    if desc_root.is_dir():
+        for pdir in sorted((p for p in desc_root.iterdir() if p.is_dir()), key=lambda p: p.name):
+            msha, raw_b, z_b, keys, extra = verify_platform_shards(pdir)
+            rows.append(f"desc\t{pdir.name}\t{msha}\t{raw_b}\t{z_b}\t{keys}\t{extra}")
+            artifact_count += 1
+        for pack_path in sorted(desc_root.glob("*.kgbd"), key=lambda p: p.name[: -len(".kgbd")]):
+            plat, fsha, raw_b, packed_b, count, extra = verify_desc_pack_file(pack_path)
+            rows.append(f"desc_pack\t{plat}\t{fsha}\t{raw_b}\t{packed_b}\t{count}\t{extra}")
+            artifact_count += 1
+
+    shots_root = data_dir / "shots"
+    if shots_root.is_dir():
+        for spath in sorted(
+            shots_root.glob("*.shots.tsv.gz"),
+            key=lambda p: p.name[: -len(".shots.tsv.gz")],
+        ):
+            plat, rsha, raw_b, gz_b, count, extra = verify_shots_file(spath)
+            rows.append(f"shots\t{plat}\t{rsha}\t{raw_b}\t{gz_b}\t{count}\t{extra}")
+            artifact_count += 1
+
+    collections_path = data_dir / "collections.tsv.gz"
+    if collections_path.is_file():
+        rsha, raw_b, gz_b, count, extra = verify_collections_file(collections_path)
+        rows.append(f"collections\tall\t{rsha}\t{raw_b}\t{gz_b}\t{count}\t{extra}")
+        artifact_count += 1
+
+    hub_path = data_dir / "discovery.hub.tsv.gz"
+    if hub_path.is_file():
+        rsha, raw_b, gz_b, count, extra = v2.verify_hub_file(hub_path)
+        rows.append(f"hub\tall\t{rsha}\t{raw_b}\t{gz_b}\t{count}\t{extra}")
+        artifact_count += 1
+
+    ranks_v2_root = data_dir / "ranks" / "v2"
+    if ranks_v2_root.is_dir():
+        for rpath in sorted(
+            ranks_v2_root.glob("*.ranks.tsv.gz"),
+            key=lambda p: p.name[: -len(".ranks.tsv.gz")],
+        ):
+            plat, rsha, raw_b, gz_b, count, extra = v2.verify_ranks_v2_file(rpath)
+            rows.append(f"ranks\t{plat}\t{rsha}\t{raw_b}\t{gz_b}\t{count}\t{extra}")
+            artifact_count += 1
+
+    if artifact_count == 0:
+        raise ValueError(f"no artifacts found under {data_dir}")
+
+    text = "\n".join(rows) + "\n"
+    validate_store_index_v2_text(text)
+    return text
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build deterministic store.index.tsv manifest.")
-    parser.add_argument("--data-dir", type=Path, required=True, help="Directory holding desc/, shots/, collections.tsv.gz, ranks/")
+    parser = argparse.ArgumentParser(description="Build deterministic store.index.tsv (v1) and store.index.v2.tsv (v2).")
+    parser.add_argument("--data-dir", type=Path, required=True, help="Directory holding desc/, shots/, collections.tsv.gz, discovery.hub.tsv.gz, ranks/")
     parser.add_argument("--3dsdb-commit", dest="dsdb_commit", required=True, help="Pinned 40-hex ghost-land/3dsdb commit SHA")
     parser.add_argument("--signed-at", type=int, help="UTC epoch timestamp (defaults to SOURCE_DATE_EPOCH or current UTC time)")
-    parser.add_argument("--out", type=Path, required=True, help="Output path for store.index.tsv")
+    parser.add_argument("--out", type=Path, required=True, help="Output path for v1 store.index.tsv")
+    parser.add_argument("--out-v2", type=Path, help="Optional output path for v2 store.index.v2.tsv")
     return parser.parse_args(argv)
 
 
@@ -775,6 +1038,15 @@ def main(argv: list[str] | None = None) -> int:
     data = text.encode("utf-8")
     common.write_bytes_atomic(args.out, data)
     print(f"store.index.tsv: {len(text.splitlines()) - 1} rows, {len(data)}B, sha256={common.sha256_bytes(data)}")
+
+    if args.out_v2 is not None:
+        text_v2 = build_index_v2_text(args.data_dir, args.dsdb_commit, signed_at)
+        data_v2 = text_v2.encode("utf-8")
+        common.write_bytes_atomic(args.out_v2, data_v2)
+        print(
+            f"store.index.v2.tsv: {len(text_v2.splitlines()) - 1} rows, {len(data_v2)}B, "
+            f"sha256={common.sha256_bytes(data_v2)}"
+        )
     return 0
 
 

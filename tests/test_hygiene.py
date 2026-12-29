@@ -29,7 +29,7 @@ FORBIDDEN_PATTERNS = (
     ("internal design jargon", re.compile(r"\b(?:Way [A-E]|way_[a-e])\b")),
 )
 
-BINARY_ARTIFACT_SUFFIXES = frozenset({".z", ".gz", ".sig"})
+BINARY_ARTIFACT_SUFFIXES = frozenset({".z", ".gz", ".sig", ".kgbd"})
 BLOCK_SCALAR_MARKERS = frozenset({"|", "|-", "|+", ">", ">-", ">+"})
 PINNED_ACTION_RE = re.compile(
     r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$"
@@ -694,10 +694,19 @@ class TestRepositoryHygiene(unittest.TestCase):
             sign_runs,
         )
         self.assertIn(
+            'openssl pkeyutl -sign -inkey "$key" -rawin -in out/store.index.v2.tsv -out "$sig_v2_part"',
+            sign_runs,
+        )
+        self.assertIn(
             'openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.tsv -sigfile "$sig_part"',
             sign_runs,
         )
+        self.assertIn(
+            'openssl pkeyutl -verify -pubin -inkey store.pub -rawin -in out/store.index.v2.tsv -sigfile "$sig_v2_part"',
+            sign_runs,
+        )
         self.assertIn('test "$(wc -c < "$sig_part")" -eq 64', sign_runs)
+        self.assertIn('test "$(wc -c < "$sig_v2_part")" -eq 64', sign_runs)
 
         # publish must use persist-credentials: false, skip pip install, verify out/ strictly,
         # stage before tests/test_hygiene.py, and scope github.token exclusively to the final push step.
@@ -718,11 +727,15 @@ class TestRepositoryHygiene(unittest.TestCase):
         self.assertRegex(pub_runs, r"openssl\s+pkeyutl\s+-verify\b[^\n]*-pubin\s+-inkey\s+store\.pub\b")
         self.assertIn("PY_VERIFY_BUNDLE", pub_runs)
         self.assertNotIn("pip install", pub_runs)
-        self.assertIn("git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig", pub_runs)
+        stage_cmd = (
+            "git add -A -- desc shots ranks/v2 collections.tsv.gz discovery.hub.tsv.gz "
+            "store.index.tsv store.index.tsv.sig store.index.v2.tsv store.index.v2.tsv.sig"
+        )
+        self.assertIn(stage_cmd, pub_runs)
         self.assertIn("test_hygiene.py", pub_runs)
         self.assertIn('python3 -I -B "tests/$suite"', pub_runs)
         self.assertLess(
-            pub_runs.index("git add -A -- desc shots collections.tsv.gz store.index.tsv store.index.tsv.sig"),
+            pub_runs.index(stage_cmd),
             pub_runs.index("test_hygiene.py"),
             "publish must stage changes before running test_hygiene.py",
         )
@@ -731,7 +744,7 @@ class TestRepositoryHygiene(unittest.TestCase):
         self.assertIn("github-actions[bot]", pub_runs)
 
         # build must pin upstream table.pub fingerprints, harden git and curl, avoid unzip -p,
-        # and invoke prepare_3dsdb, build_shards, build_collections, and build_index.
+        # and invoke all v1 and v2 builders.
         build_runs = "\n".join(st["run"] for st in jobs["build"]["steps"] if isinstance(st.get("run"), str))
         self.assertIn("a3347aed64aa5d051fee6520345872684f2b8a0690cc07987092feb32ab6a256", build_runs)
         self.assertIn("927747891373c22b4ab3ba764554bd97dc6270d03c35a121858248b64769bf55", build_runs)
@@ -746,7 +759,10 @@ class TestRepositoryHygiene(unittest.TestCase):
         for script in (
             "scripts/prepare_3dsdb.py",
             "scripts/build_shards.py",
+            "scripts/build_desc_pack.py",
             "scripts/build_collections.py",
+            "scripts/build_ranks_v2.py",
+            "scripts/build_hub.py",
             "scripts/build_index.py",
         ):
             self.assertIn(script, build_runs)
@@ -784,29 +800,51 @@ class TestRepositoryHygiene(unittest.TestCase):
             f"shots\t3ds\t{sha1}\t200\t120\t5\tpacked_sha256={sha2};path=shots/3ds.shots.tsv.gz\n"
             f"collections\tall\t{sha1}\t100\t80\t0\tentries=0;packed_sha256={sha2};path=collections.tsv.gz\n"
         )
+        valid_index_v2 = (
+            "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra\n"
+            "meta\tschema_version\t2\t0\t0\t0\t\n"
+            "meta\tsigned_at\t1700000000\t0\t0\t0\t\n"
+            f"meta\t3dsdb_commit\t{commit}\t0\t0\t0\t{url_tpl}\n"
+            f"desc\t3ds\t{sha0}\t1024\t512\t10\tshards=256;max_raw=512;max_z=256;with_desc=10;with_shots=5\n"
+            f"desc_pack\t3ds\t{sha0}\t1024\t512\t10\tformat=kgbd1z32;blocks=1;max_raw=1024;with_desc=10;with_shots=5;path=desc/3ds.kgbd\n"
+            f"shots\t3ds\t{sha1}\t200\t120\t5\tpacked_sha256={sha2};path=shots/3ds.shots.tsv.gz\n"
+            f"collections\tall\t{sha1}\t100\t80\t0\tentries=0;packed_sha256={sha2};path=collections.tsv.gz\n"
+            f"hub\tall\t{sha1}\t2000\t800\t10\tshelves=2;rows=10;packed_sha256={sha2};path=discovery.hub.tsv.gz\n"
+            f"ranks\t3ds\t{sha1}\t500\t200\t5\tschema=2;packed_sha256={sha2};path=ranks/v2/3ds.ranks.tsv.gz\n"
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             (work / "out").mkdir()
             (work / "out" / "store.index.tsv").write_text(valid_index, encoding="utf-8")
+            (work / "out" / "store.index.v2.tsv").write_text(valid_index_v2, encoding="utf-8")
             ok = run_validator(work)
             self.assertEqual(ok.returncode, 0, msg=ok.stderr)
 
         bad_cases = (
-            ("arbitrary blob", "not a store index\n"),
-            ("empty file", ""),
-            ("oversized > 65536", valid_index + ("# pad\n" * 12000)),
-            ("signed_at zero", valid_index.replace("1700000000", "0")),
-            ("unknown meta key", valid_index.replace("meta\tsigned_at", "meta\tcustom_blob\tfoo\t0\t0\t0\t\nmeta\tsigned_at")),
-            ("bad sha256", valid_index.replace(sha0, "not-a-sha256")),
-            ("meta only with zero artifacts", "\n".join(valid_index.splitlines()[:4]) + "\n"),
-            ("crlf", valid_index.replace("\n", "\r\n")),
+            ("arbitrary blob", "not a store index\n", valid_index_v2),
+            ("empty file", "", valid_index_v2),
+            ("oversized > 65536", valid_index + ("# pad\n" * 12000), valid_index_v2),
+            ("signed_at zero", valid_index.replace("1700000000", "0"), valid_index_v2),
+            (
+                "unknown meta key",
+                valid_index.replace("meta\tsigned_at", "meta\tcustom_blob\tfoo\t0\t0\t0\t\nmeta\tsigned_at"),
+                valid_index_v2,
+            ),
+            ("bad sha256", valid_index.replace(sha0, "not-a-sha256"), valid_index_v2),
+            ("meta only with zero artifacts", "\n".join(valid_index.splitlines()[:4]) + "\n", valid_index_v2),
+            ("crlf", valid_index.replace("\n", "\r\n"), valid_index_v2),
+            ("v2 row smuggled into v1", valid_index_v2.replace("schema_version\t2", "schema_version\t1"), valid_index_v2),
+            ("v1 schema_version in v2", valid_index, valid_index_v2.replace("schema_version\t2", "schema_version\t1")),
+            ("v2 hub > 96 KiB", valid_index, valid_index_v2.replace("\t2000\t800\t10\t", "\t2000\t98305\t10\t")),
+            ("v2 ranks missing schema=2", valid_index, valid_index_v2.replace("schema=2;", "")),
         )
-        for label, payload in bad_cases:
+        for label, payload_v1, payload_v2 in bad_cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
                 work = Path(tmp)
                 (work / "out").mkdir()
-                (work / "out" / "store.index.tsv").write_text(payload, encoding="utf-8")
+                (work / "out" / "store.index.tsv").write_text(payload_v1, encoding="utf-8")
+                (work / "out" / "store.index.v2.tsv").write_text(payload_v2, encoding="utf-8")
                 res = run_validator(work)
                 self.assertNotEqual(res.returncode, 0, msg=f"sign validator accepted {label}")
 
@@ -817,6 +855,7 @@ class TestRepositoryHygiene(unittest.TestCase):
             target.write_text(valid_index, encoding="utf-8")
             (work / "out").mkdir()
             (work / "out" / "store.index.tsv").symlink_to(target)
+            (work / "out" / "store.index.v2.tsv").write_text(valid_index_v2, encoding="utf-8")
             res = run_validator(work)
             self.assertNotEqual(res.returncode, 0, "sign validator accepted symlinked store.index.tsv")
 
@@ -824,6 +863,7 @@ class TestRepositoryHygiene(unittest.TestCase):
             work = Path(tmp)
             (work / "out").mkdir()
             (work / "out" / "store.index.tsv").write_text(valid_index, encoding="utf-8")
+            (work / "out" / "store.index.v2.tsv").write_text(valid_index_v2, encoding="utf-8")
             (work / "out" / "extra.bin").write_bytes(b"rogue")
             res = run_validator(work)
             self.assertNotEqual(res.returncode, 0, "sign validator accepted extra file in out/")
@@ -836,18 +876,22 @@ class TestRepositoryHygiene(unittest.TestCase):
         verify_py = extract_heredoc_python(pub_runs, "PY_VERIFY_BUNDLE")
 
         def make_valid_bundle(base: Path) -> None:
+            import struct
+            import zlib
+
             out = base / "out"
             desc_3ds = out / "desc" / "3ds"
             shots_dir = out / "shots"
+            ranks_v2_dir = out / "ranks" / "v2"
             desc_3ds.mkdir(parents=True)
             shots_dir.mkdir(parents=True)
+            ranks_v2_dir.mkdir(parents=True)
 
             manifest_rows = ["shard\traw_bytes\tz_bytes\tkeys\ttexts\tsha256"]
             total_raw = 0
             total_z = 0
             max_raw = 0
             max_z = 0
-            import zlib
 
             for idx in range(256):
                 raw_shard = b"kgb-desc\t1\t3ds\n"
@@ -863,6 +907,11 @@ class TestRepositoryHygiene(unittest.TestCase):
             manifest_bytes = ("\n".join(manifest_rows) + "\n").encode("utf-8")
             (desc_3ds / "manifest.tsv").write_bytes(manifest_bytes)
 
+            # Empty valid 32-byte KGBD1-Z32 pack.
+            hdr28 = struct.pack("<8sHHIIII", b"KGBD1Z32", 0, 20, 0, 0, 32, 32)
+            pack_bytes = hdr28 + struct.pack("<I", zlib.crc32(hdr28) & 0xFFFF_FFFF)
+            (out / "desc" / "3ds.kgbd").write_bytes(pack_bytes)
+
             shots_raw = b"title\tfolder\tcount\n00040000FFF00100\tbase\t2\n"
             shots_gz = gzip.compress(shots_raw, compresslevel=9, mtime=0)
             (shots_dir / "3ds.shots.tsv.gz").write_bytes(shots_gz)
@@ -871,24 +920,58 @@ class TestRepositoryHygiene(unittest.TestCase):
             col_gz = gzip.compress(col_raw, compresslevel=9, mtime=0)
             (out / "collections.tsv.gz").write_bytes(col_gz)
 
+            hub_raw = b"kgb-hub\t1\n"
+            hub_gz = gzip.compress(hub_raw, compresslevel=9, mtime=0)
+            (out / "discovery.hub.tsv.gz").write_bytes(hub_gz)
+
+            ranks_raw = b"game_key\tpop_rank\tpop_score\tsales_k\twiki_views_30d\tra_players\tra_achievements\tra_points\tra_ratio_x100\tsignal_src\tbadges_mask\n"
+            ranks_gz = gzip.compress(ranks_raw, compresslevel=9, mtime=0)
+            (ranks_v2_dir / "3ds.ranks.tsv.gz").write_bytes(ranks_gz)
+
             url_tpl = (
                 "https://raw.githubusercontent.com/ghost-land/3dsdb/"
                 "{commit}/db/3ds/{folder}/{id}/screenshots/screenshot_{n}.jpg"
+            )
+            common_desc_shots_col = (
+                f"desc\t3ds\t{hashlib.sha256(manifest_bytes).hexdigest()}\t{total_raw}\t{total_z}\t0\t"
+                f"shards=256;max_raw={max_raw};max_z={max_z};with_desc=0;with_shots=0\n"
+            )
+            shots_line = (
+                f"shots\t3ds\t{hashlib.sha256(shots_raw).hexdigest()}\t{len(shots_raw)}\t{len(shots_gz)}\t1\t"
+                f"packed_sha256={hashlib.sha256(shots_gz).hexdigest()};path=shots/3ds.shots.tsv.gz\n"
+            )
+            col_line = (
+                f"collections\tall\t{hashlib.sha256(col_raw).hexdigest()}\t{len(col_raw)}\t{len(col_gz)}\t0\t"
+                f"entries=0;packed_sha256={hashlib.sha256(col_gz).hexdigest()};path=collections.tsv.gz\n"
             )
             index_text = (
                 "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra\n"
                 "meta\tschema_version\t1\t0\t0\t0\t\n"
                 "meta\tsigned_at\t1700000000\t0\t0\t0\t\n"
                 f"meta\t3dsdb_commit\t{'a' * 40}\t0\t0\t0\t{url_tpl}\n"
-                f"desc\t3ds\t{hashlib.sha256(manifest_bytes).hexdigest()}\t{total_raw}\t{total_z}\t0\t"
-                f"shards=256;max_raw={max_raw};max_z={max_z};with_desc=0;with_shots=0\n"
-                f"shots\t3ds\t{hashlib.sha256(shots_raw).hexdigest()}\t{len(shots_raw)}\t{len(shots_gz)}\t1\t"
-                f"packed_sha256={hashlib.sha256(shots_gz).hexdigest()};path=shots/3ds.shots.tsv.gz\n"
-                f"collections\tall\t{hashlib.sha256(col_raw).hexdigest()}\t{len(col_raw)}\t{len(col_gz)}\t0\t"
-                f"entries=0;packed_sha256={hashlib.sha256(col_gz).hexdigest()};path=collections.tsv.gz\n"
+                + common_desc_shots_col
+                + shots_line
+                + col_line
+            )
+            index_v2_text = (
+                "kind\tkey\tsha256\traw_bytes\tpacked_bytes\tcount\textra\n"
+                "meta\tschema_version\t2\t0\t0\t0\t\n"
+                "meta\tsigned_at\t1700000000\t0\t0\t0\t\n"
+                f"meta\t3dsdb_commit\t{'a' * 40}\t0\t0\t0\t{url_tpl}\n"
+                + common_desc_shots_col
+                + f"desc_pack\t3ds\t{hashlib.sha256(pack_bytes).hexdigest()}\t0\t{len(pack_bytes)}\t0\t"
+                + "format=kgbd1z32;blocks=0;max_raw=0;with_desc=0;with_shots=0;path=desc/3ds.kgbd\n"
+                + shots_line
+                + col_line
+                + f"hub\tall\t{hashlib.sha256(hub_raw).hexdigest()}\t{len(hub_raw)}\t{len(hub_gz)}\t0\t"
+                + f"shelves=0;rows=0;packed_sha256={hashlib.sha256(hub_gz).hexdigest()};path=discovery.hub.tsv.gz\n"
+                + f"ranks\t3ds\t{hashlib.sha256(ranks_raw).hexdigest()}\t{len(ranks_raw)}\t{len(ranks_gz)}\t0\t"
+                + f"schema=2;packed_sha256={hashlib.sha256(ranks_gz).hexdigest()};path=ranks/v2/3ds.ranks.tsv.gz\n"
             )
             (out / "store.index.tsv").write_text(index_text, encoding="utf-8")
             (out / "store.index.tsv.sig").write_bytes(b"\x11" * 64)
+            (out / "store.index.v2.tsv").write_text(index_v2_text, encoding="utf-8")
+            (out / "store.index.v2.tsv.sig").write_bytes(b"\x22" * 64)
 
         def run_verifier(cwd: Path) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
@@ -929,6 +1012,16 @@ class TestRepositoryHygiene(unittest.TestCase):
             data[-1] ^= 0xFF
             p.write_bytes(bytes(data))
 
+        def mutate_tampered_kgbd(w: Path) -> None:
+            p = w / "out" / "desc" / "3ds.kgbd"
+            data = bytearray(p.read_bytes())
+            data[-1] ^= 0xFF
+            p.write_bytes(bytes(data))
+
+        def mutate_tampered_hub(w: Path) -> None:
+            p = w / "out" / "discovery.hub.tsv.gz"
+            p.write_bytes(gzip.compress(b"tampered\n", compresslevel=9, mtime=0))
+
         def mutate_tampered_shots(w: Path) -> None:
             p = w / "out" / "shots" / "3ds.shots.tsv.gz"
             p.write_bytes(gzip.compress(b"tampered\n", compresslevel=9, mtime=0))
@@ -942,6 +1035,8 @@ class TestRepositoryHygiene(unittest.TestCase):
             ("smuggled dir in out/desc/3ds", mutate_smuggled_dir),
             ("symlinked shard file", mutate_symlink_shard),
             ("tampered shard hash", mutate_tampered_shard),
+            ("tampered kgbd pack", mutate_tampered_kgbd),
+            ("tampered hub gzip", mutate_tampered_hub),
             ("tampered shots gzip", mutate_tampered_shots),
             ("missing shard", mutate_missing_shard),
         ):
